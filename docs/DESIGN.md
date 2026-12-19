@@ -16,10 +16,42 @@ Screen mockups: [design canvas](https://claude.ai/artifact/NFiZxF2LKy6CzZ94rcnGp
 | 3 | **New / edit recipe** | Cancel / Save bar; title field; ingredient rows (drag to reorder, × to remove, **Add ingredient**, pasting a multi-line list splits into rows); instructions textarea; photos grid with remove and **Add photo** (camera or gallery); **Delete recipe** (with confirm). New recipe uses the same screen, empty. |
 | 4 | **First run** | Empty-state illustration, **Add your first recipe**, "Restore from a backup" link, **Install on your phone** card. |
 | 5 | **Settings & backup** | Storage used on this phone, export all recipes (.zip), restore from a file, Google Drive section (next step), install app, version. |
+| 6 | **Shared recipe (incoming)** | Opened from a friend's link: bottom sheet over the home screen with the recipe title, ingredient count and first few ingredients, a note that photos aren't included, **Add to my cookbook** / **Not now**. |
+
+The Recipe page also has a **Share on WhatsApp** button at the bottom, below the photos.
 
 Look: warm paper ground `#F6F4EF`, ink `#1C1B19`, tomato accent `#C2410C`
 (primary actions), herb green `#2F6B4F` (secondary actions, checkmarks).
 Headings in Bricolage Grotesque, body in Inter. Touch targets ≥ 44 px.
+
+
+## Sharing a recipe over WhatsApp
+
+No server needed – the recipe travels inside the link itself.
+
+1. **Share on WhatsApp** packs the recipe (title, ingredients, instructions) into
+   JSON, compresses it (deflate via `CompressionStream`) and base64url-encodes it.
+2. It builds a link into the app: `https://<app>/#r=<data>`. The data sits after
+   `#`, which browsers never send to the web server, so the recipe stays private.
+3. It opens `https://wa.me/?text=<message>` – WhatsApp opens with the contact
+   picker and a ready message: the recipe title, a line of text, and the link.
+   (On phones that support it, `navigator.share` can offer the full share sheet instead.)
+4. The friend taps the link:
+   - **App installed** – Android opens the installed Cookbook app directly, since the
+     link is inside the app's address range.
+   - **Not installed** – it opens in Chrome as the web app, which works fully
+     there too, and the screen also offers to install it.
+5. On start the app sees `#r=`, decodes it and shows screen 6. **Add to my
+   cookbook** saves it as a new recipe (never overwrites one), then clears the
+   link data from the address bar.
+
+Size: a typical recipe compresses to about 1–3 KB of link, which WhatsApp handles
+fine; the link just looks long in the chat.
+
+**Photos are not included** – they're far too big for a link. Option for later:
+once Google Drive is connected, upload the recipe's photos to the sender's Drive as
+"anyone with the link" files and put their IDs in the link, so the friend's app
+downloads them. Needs testing.
 
 ## Hebrew (right-to-left) recipes
 
