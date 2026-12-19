@@ -5,7 +5,7 @@ import { makeZip, readZip } from './zip.js';
 import * as drive from './drive.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.5';
+const APP_VERSION = '0.5.1';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
