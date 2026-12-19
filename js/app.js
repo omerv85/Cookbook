@@ -1,0 +1,760 @@
+import * as db from './db.js';
+import { preparePhoto } from './photos.js';
+import { decodeRecipe, whatsappUrl, LIMITS } from './share.js';
+import { makeZip, readZip } from './zip.js';
+import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
+
+const APP_VERSION = '0.1';
+const $app = document.getElementById('app');
+const $sheet = document.getElementById('sheet-root');
+
+// ---------- object URLs for photos (released when leaving a screen) ----------
+let urls = [];
+const objUrl = (blob) => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
+const releaseUrls = () => { urls.forEach((u) => URL.revokeObjectURL(u)); urls = []; };
+
+// ---------- navigation ----------
+// Screens: #/ home · #/recipe/<id> · #/edit/<id> · #/new · #/settings · #r=<data> shared recipe
+let leaveGuard = null;   // set by the edit screen while there are unsaved changes
+let guardHash = null;
+let currentView = null;
+let homeScroll = 0;
+let homeQuery = '';
+
+const depth = () => (history.state && history.state.d) || 0;
+
+function go(hash) {
+  if (leaveGuard && !leaveGuard()) return;
+  leaveGuard = null;
+  history.pushState({ d: depth() + 1 }, '', hash);
+  route();
+}
+
+function goBack(fallback) {
+  if (depth() > 0) history.back();
+  else { history.replaceState(null, '', fallback); route(); }
+}
+
+function replaceWith(hash) {
+  history.replaceState(history.state, '', hash);
+  route();
+}
+
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#/"]');
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault();
+  go(a.getAttribute('href'));
+});
+
+window.addEventListener('popstate', () => {
+  if (leaveGuard && location.hash !== guardHash) {
+    if (!leaveGuard()) { history.pushState({ d: depth() + 1 }, '', guardHash); return; }
+    leaveGuard = null;
+  }
+  route();
+});
+
+async function route() {
+  if (currentView === 'home') homeScroll = window.scrollY;
+  closeSheet();
+  releaseUrls();
+  const hash = location.hash;
+  try {
+    if (hash.startsWith('#r=')) return await showImport(hash.slice(3));
+    const [view, id] = hash.replace(/^#\/?/, '').split('/');
+    if (view === 'recipe' && id) return await viewRecipe(decodeURIComponent(id));
+    if (view === 'edit' && id) return await viewEdit(decodeURIComponent(id));
+    if (view === 'new') return await viewEdit(null);
+    if (view === 'settings') return await viewSettings();
+    return await viewHome();
+  } catch (err) {
+    console.error(err);
+    currentView = 'error';
+    $app.innerHTML = `<div class="screen center-screen"><h1 class="h-display">Something went wrong</h1>
+      <p class="muted">${esc(err.message || err)}</p><a class="btn btn-primary" href="#/">Back to my cookbook</a></div>`;
+  }
+}
+
+function setView(name, title, html) {
+  currentView = name;
+  document.title = title ? `${title} · Cookbook` : 'Cookbook';
+  $app.innerHTML = html;
+  window.scrollTo(0, name === 'home' ? homeScroll : 0);
+}
+
+// ---------- install (PWA) ----------
+let installPrompt = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  if ((currentView === 'empty' || currentView === 'settings') && !leaveGuard) route();
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  toast('Cookbook is installed');
+  if (currentView === 'empty' || currentView === 'settings') route();
+});
+
+async function promptInstall() {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice.catch(() => {});
+  installPrompt = null;
+  route();
+}
+
+// ---------- home ----------
+async function viewHome() {
+  const recipes = (await db.listRecipes()).sort((a, b) => b.updatedAt - a.updatedAt);
+  if (!recipes.length) return viewEmpty();
+
+  const covers = await db.getPhotos(recipes.map((r) => r.photoIds[0]).filter(Boolean));
+  const coverUrl = new Map();
+  covers.forEach((p) => p && coverUrl.set(p.id, objUrl(p.thumb || p.blob)));
+
+  setView('home', '', `
+    <div class="screen home">
+      <div class="home-top">
+        <header class="home-header">
+          <div>
+            <h1 class="h-display">My Cookbook</h1>
+            <p class="muted">${plural(recipes.length, 'recipe')}</p>
+          </div>
+          <a class="round-btn" href="#/settings" aria-label="Settings">${icons.gear}</a>
+        </header>
+        <div class="search">
+          ${icons.search}
+          <label for="search" class="sr-only">Search recipes</label>
+          <input id="search" type="search" dir="auto" placeholder="Search recipes or ingredients" autocomplete="off">
+        </div>
+      </div>
+      <div class="section-label" id="list-label">Recently edited</div>
+      <div class="cards" id="list"></div>
+      <a class="fab" href="#/new">${icons.plus}<span>New recipe</span></a>
+    </div>`);
+
+  const index = recipes.map((r) => ({ r, text: normalize(r.title + '\n' + r.ingredients.join('\n')) }));
+  const $list = document.getElementById('list');
+  const $label = document.getElementById('list-label');
+  const $search = document.getElementById('search');
+
+  const render = () => {
+    const q = normalize(homeQuery).trim();
+    const shown = q ? index.filter((x) => q.split(/\s+/).every((w) => x.text.includes(w))).map((x) => x.r) : recipes;
+    $label.textContent = q ? (shown.length ? `${shown.length} match${shown.length === 1 ? '' : 'es'}` : 'No matches') : 'Recently edited';
+    $list.innerHTML = shown.map((r) => {
+      const cover = r.photoIds[0] && coverUrl.get(r.photoIds[0]);
+      const photos = r.photoIds.length ? plural(r.photoIds.length, 'photo') : 'no photos yet';
+      return `<a class="card" href="#/recipe/${encodeURIComponent(r.id)}">
+        ${cover ? `<img class="thumb" src="${cover}" alt="" loading="lazy">` : `<div class="thumb thumb-empty">${icons.pot}</div>`}
+        <div class="card-body">
+          <span class="card-title" dir="auto">${esc(r.title)}</span>
+          <span class="card-meta">${plural(r.ingredients.length, 'ingredient')} · ${photos}</span>
+          <span class="card-date">Edited ${relativeDate(r.updatedAt)}</span>
+        </div>
+      </a>`;
+    }).join('');
+  };
+  $search.value = homeQuery;
+  $search.addEventListener('input', () => { homeQuery = $search.value; render(); });
+  render();
+}
+
+function installCard() {
+  if (isStandalone() || !installPrompt) return '';
+  return `<div class="install-card">
+    <span class="install-icon">${icons.phone}</span>
+    <div class="install-text"><strong>Install on your phone</strong><span>Opens like an app, works offline.</span></div>
+    <button type="button" class="btn btn-green btn-small" data-install>Install</button>
+  </div>`;
+}
+
+function viewEmpty() {
+  setView('empty', '', `
+    <div class="screen empty">
+      <header class="home-header"><h1 class="h-display">My Cookbook</h1>
+        <a class="round-btn" href="#/settings" aria-label="Settings">${icons.gear}</a></header>
+      ${installCard()}
+      <div class="empty-body">
+        <svg width="132" height="112" viewBox="0 0 132 112" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M22 50h88v10c0 24-18 40-40 40h-8c-22 0-40-16-40-40z" fill="#F1D9C9" stroke="#7A3A12" stroke-width="3"/>
+          <path d="M14 50h104" stroke="#7A3A12" stroke-width="3"/>
+          <path d="M110 58h10a6 6 0 0 1 0 12h-12" stroke="#7A3A12" stroke-width="3"/>
+          <path d="M48 36c0-6 6-6 6-14M66 36c0-6 6-6 6-14M84 36c0-6 6-6 6-14" stroke="#C2410C" stroke-width="3"/>
+        </svg>
+        <h2 class="h-display h-md">Your cookbook is empty</h2>
+        <p class="muted">Start with a dish you make all the time. Add the ingredients, write how you cook it, snap a photo.</p>
+        <a class="btn btn-primary btn-pill" href="#/new">${icons.plus}<span>Add your first recipe</span></a>
+        <a class="link" href="#/settings">Restore from a backup</a>
+      </div>
+    </div>`);
+  $app.querySelector('[data-install]')?.addEventListener('click', promptInstall);
+}
+
+// ---------- recipe page ----------
+function instructionsHtml(text) {
+  return text.replace(/\s+$/, '').split('\n')
+    .map((line) => (line.trim() ? `<p dir="auto">${esc(line)}</p>` : '<div class="para-gap"></div>'))
+    .join('');
+}
+
+function notFound() {
+  setView('missing', 'Not found', `<div class="screen center-screen">
+    <h1 class="h-display h-md">This recipe isn’t here</h1>
+    <p class="muted">It may have been deleted.</p>
+    <a class="btn btn-primary btn-pill" href="#/">Back to my cookbook</a></div>`);
+}
+
+async function viewRecipe(id) {
+  const r = await db.getRecipe(id);
+  if (!r) return notFound();
+  const photos = (await db.getPhotos(r.photoIds)).filter(Boolean);
+  const big = photos.map((p) => objUrl(p.blob));
+  const small = photos.map((p) => objUrl(p.thumb || p.blob));
+  const editHref = `#/edit/${encodeURIComponent(r.id)}`;
+  const dates = r.updatedAt - r.createdAt > 60000
+    ? `Added ${fullDate(r.createdAt)} · Edited ${relativeDate(r.updatedAt)}`
+    : `Added ${fullDate(r.createdAt)}`;
+
+  setView('recipe', r.title, `
+    <article class="screen recipe">
+      ${photos.length ? `
+      <div class="hero">
+        <div class="hero-track" id="hero-track">
+          ${big.map((u, i) => `<img src="${u}" alt="Photo ${i + 1} of ${big.length}" data-i="${i}">`).join('')}
+        </div>
+        ${photos.length > 1 ? `<span class="hero-count" id="hero-count">1 / ${photos.length}</span>` : ''}
+        <button type="button" class="round-btn hero-back" data-back aria-label="Back to cookbook">${icons.back}</button>
+        <a class="pill-btn hero-edit" href="${editHref}">${icons.edit}<span>Edit</span></a>
+      </div>` : `
+      <div class="topbar">
+        <button type="button" class="round-btn" data-back aria-label="Back to cookbook">${icons.back}</button>
+        <a class="pill-btn" href="${editHref}">${icons.edit}<span>Edit</span></a>
+      </div>`}
+      <div class="content">
+        <div class="title-block">
+          <h1 class="h-display h-lg" dir="auto">${esc(r.title)}</h1>
+          <p class="meta">${dates}</p>
+        </div>
+        ${r.ingredients.length ? `
+        <section class="panel">
+          <h2 class="h-section">Ingredients</h2>
+          <ul class="ing-view">${r.ingredients.map((x) => `<li dir="auto">${esc(x)}</li>`).join('')}</ul>
+        </section>` : ''}
+        ${r.instructions.trim() ? `
+        <section class="stack">
+          <h2 class="h-section">Instructions</h2>
+          <div class="instructions">${instructionsHtml(r.instructions)}</div>
+        </section>` : ''}
+        ${photos.length ? `
+        <section class="stack">
+          <h2 class="h-section">Photos</h2>
+          <div class="photo-grid">${small.map((u, i) => `<button type="button" class="photo-tile" data-view="${i}" aria-label="Open photo ${i + 1}"><img src="${u}" alt=""></button>`).join('')}</div>
+        </section>` : ''}
+        <button type="button" class="btn btn-green btn-pill btn-block" id="share">${icons.chat}<span>Share on WhatsApp</span></button>
+      </div>
+    </article>`);
+
+  $app.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => goBack('#/')));
+
+  const track = document.getElementById('hero-track');
+  const count = document.getElementById('hero-count');
+  if (track && count) {
+    track.addEventListener('scroll', () => {
+      const i = Math.round(Math.abs(track.scrollLeft) / track.clientWidth);
+      count.textContent = `${i + 1} / ${photos.length}`;
+    }, { passive: true });
+  }
+  track?.addEventListener('click', (e) => { const img = e.target.closest('img'); if (img) openViewer(big, +img.dataset.i); });
+  $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => openViewer(big, +b.dataset.view)));
+
+  document.getElementById('share').addEventListener('click', async () => {
+    try {
+      window.open(await whatsappUrl(r), '_blank', 'noopener');
+    } catch (err) {
+      toast('Couldn’t create the share link');
+      console.error(err);
+    }
+  });
+}
+
+function openViewer(list, start) {
+  $sheet.innerHTML = `<div class="viewer" role="dialog" aria-label="Photo viewer">
+    <div class="viewer-track">${list.map((u, i) => `<img src="${u}" alt="Photo ${i + 1} of ${list.length}">`).join('')}</div>
+    <button type="button" class="round-btn viewer-close" aria-label="Close photo">${icons.close}</button>
+  </div>`;
+  const track = $sheet.querySelector('.viewer-track');
+  requestAnimationFrame(() => { track.scrollLeft = start * track.clientWidth; });
+  $sheet.querySelector('.viewer-close').addEventListener('click', closeSheet);
+  $sheet.querySelector('.viewer').focus?.();
+}
+
+function closeSheet() { $sheet.innerHTML = ''; }
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $sheet.firstChild) closeSheet(); });
+
+// ---------- new / edit ----------
+let rowKey = 0;
+const nextKey = () => `k${++rowKey}`;
+
+async function viewEdit(id) {
+  const existing = id ? await db.getRecipe(id) : null;
+  if (id && !existing) return notFound();
+
+  const st = {
+    ingredients: (existing ? existing.ingredients : []).map((t) => ({ k: nextKey(), t })),
+    photos: [],      // { id, url, isNew }
+    added: [],       // { id, blob, thumb }
+    removed: [],     // ids of saved photos to delete
+    dirty: false,
+    busy: false
+  };
+  if (!st.ingredients.length) st.ingredients.push({ k: nextKey(), t: '' });
+  if (existing) {
+    const photos = (await db.getPhotos(existing.photoIds)).filter(Boolean);
+    st.photos = photos.map((p) => ({ id: p.id, url: objUrl(p.thumb || p.blob), isNew: false }));
+  }
+
+  setView('edit', existing ? `Edit ${existing.title}` : 'New recipe', `
+    <div class="screen edit">
+      <header class="edit-bar">
+        <button type="button" class="text-btn" id="cancel">Cancel</button>
+        <h1 class="edit-title">${existing ? 'Edit recipe' : 'New recipe'}</h1>
+        <button type="button" class="btn btn-primary btn-small" id="save">Save</button>
+      </header>
+      <div class="content form">
+        <div class="field">
+          <label for="title" class="label">Title</label>
+          <input id="title" class="input input-title" dir="auto" maxlength="${LIMITS.title}" autocomplete="off" placeholder="e.g. Grandma's chicken soup">
+        </div>
+        <section class="field">
+          <div class="label-row"><h2 class="label">Ingredients</h2><span class="hint">Drag to reorder</span></div>
+          <div class="ing-list" id="ing"></div>
+          <button type="button" class="btn-dashed" id="add-ing">${icons.plus}<span>Add ingredient</span></button>
+          <p class="hint">Tip: paste a whole list – each line becomes an ingredient.</p>
+        </section>
+        <div class="field">
+          <label for="steps" class="label">Instructions</label>
+          <textarea id="steps" class="input textarea" dir="auto" rows="8" maxlength="${LIMITS.instructions}" placeholder="Write it the way you'd tell a friend…"></textarea>
+        </div>
+        <section class="field">
+          <h2 class="label">Photos</h2>
+          <div class="photo-grid" id="photos"></div>
+          <input type="file" id="file" accept="image/*" multiple hidden>
+          <p class="hint">Take a picture or pick from the gallery. Photos are shrunk to save space.</p>
+        </section>
+        ${existing ? '<button type="button" class="btn-danger" id="delete">Delete recipe</button>' : ''}
+      </div>
+    </div>`);
+
+  const $title = document.getElementById('title');
+  const $steps = document.getElementById('steps');
+  const $ing = document.getElementById('ing');
+  const $photos = document.getElementById('photos');
+  const $file = document.getElementById('file');
+  $title.value = existing ? existing.title : '';
+  $steps.value = existing ? existing.instructions : '';
+
+  const markDirty = () => { st.dirty = true; };
+  leaveGuard = () => !st.dirty || confirm('Discard your changes?');
+  guardHash = location.hash;
+
+  const grow = () => { $steps.style.height = 'auto'; $steps.style.height = Math.max(200, $steps.scrollHeight + 2) + 'px'; };
+  $steps.addEventListener('input', () => { markDirty(); grow(); });
+  $title.addEventListener('input', markDirty);
+  requestAnimationFrame(grow);
+  if (!existing) $title.focus();
+
+  // ingredients
+  const renderIngredients = (focusKey) => {
+    $ing.innerHTML = st.ingredients.map((row, i) => `
+      <div class="ing-row" data-k="${row.k}">
+        <span class="grip" aria-hidden="true">${icons.grip}</span>
+        <input class="ing-input" dir="auto" maxlength="${LIMITS.ingredient}" aria-label="Ingredient ${i + 1}" placeholder="Amount and ingredient" enterkeyhint="next">
+        <button type="button" class="icon-btn" data-remove aria-label="Remove ingredient ${i + 1}">${icons.close}</button>
+      </div>`).join('');
+    $ing.querySelectorAll('.ing-input').forEach((inp, i) => { inp.value = st.ingredients[i].t; });
+    if (focusKey) $ing.querySelector(`[data-k="${focusKey}"] input`)?.focus();
+  };
+  const rowOf = (el) => st.ingredients.findIndex((r) => r.k === el.closest('.ing-row').dataset.k);
+  const insertAfter = (i, texts) => {
+    const rows = texts.map((t) => ({ k: nextKey(), t }));
+    st.ingredients.splice(i + 1, 0, ...rows);
+    markDirty();
+    renderIngredients(rows[rows.length - 1].k);
+  };
+
+  $ing.addEventListener('input', (e) => {
+    if (!e.target.matches('.ing-input')) return;
+    st.ingredients[rowOf(e.target)].t = e.target.value;
+    markDirty();
+  });
+  $ing.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('.ing-input')) { e.preventDefault(); insertAfter(rowOf(e.target), ['']); }
+  });
+  $ing.addEventListener('paste', (e) => {
+    if (!e.target.matches('.ing-input')) return;
+    const text = (e.clipboardData || window.clipboardData).getData('text');
+    if (!/\r?\n/.test(text.trim())) return;
+    e.preventDefault();
+    const lines = text.split(/\r?\n/)
+      .map((l) => l.replace(/^\s*(?:[-–•*·▪]|\d+[.)])\s*/, '').trim())
+      .filter(Boolean);
+    const i = rowOf(e.target);
+    if (!st.ingredients[i].t.trim()) { st.ingredients[i].t = lines.shift() || ''; }
+    if (lines.length) insertAfter(i, lines); else { markDirty(); renderIngredients(st.ingredients[i].k); }
+  });
+  $ing.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-remove]');
+    if (!btn) return;
+    const i = rowOf(btn);
+    if (st.ingredients.length === 1) st.ingredients[0].t = '';
+    else st.ingredients.splice(i, 1);
+    markDirty();
+    renderIngredients();
+  });
+  // drag to reorder, using the grip handle
+  $ing.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('.grip');
+    if (!grip) return;
+    e.preventDefault();
+    const row = grip.closest('.ing-row');
+    row.classList.add('dragging');
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      let before = null;
+      for (const r of $ing.children) {
+        if (r === row) continue;
+        const b = r.getBoundingClientRect();
+        if (ev.clientY < b.top + b.height / 2) { before = r; break; }
+      }
+      if (before !== row.nextSibling) $ing.insertBefore(row, before);
+    };
+    const end = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      row.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      const order = [...$ing.children].map((r) => r.dataset.k);
+      const before = st.ingredients.map((r) => r.k).join();
+      st.ingredients.sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k));
+      if (before !== order.join()) { markDirty(); renderIngredients(); }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+  document.getElementById('add-ing').addEventListener('click', () => insertAfter(st.ingredients.length - 1, ['']));
+  renderIngredients();
+
+  // photos
+  const renderPhotos = () => {
+    $photos.innerHTML = st.photos.map((p, i) => `
+      <div class="photo-item">
+        <img src="${p.url}" alt="Photo ${i + 1}">
+        <button type="button" class="photo-remove" data-remove-photo="${i}" aria-label="Remove photo ${i + 1}">${icons.close}</button>
+      </div>`).join('') + `
+      <button type="button" class="photo-add" id="add-photo" ${st.busy ? 'disabled' : ''}>
+        ${icons.camera}<span>${st.busy ? 'Adding…' : 'Add photo'}</span>
+      </button>`;
+  };
+  $photos.addEventListener('click', (e) => {
+    if (e.target.closest('#add-photo')) { $file.click(); return; }
+    const rm = e.target.closest('[data-remove-photo]');
+    if (!rm) return;
+    const [p] = st.photos.splice(+rm.dataset.removePhoto, 1);
+    if (p.isNew) st.added = st.added.filter((a) => a.id !== p.id);
+    else st.removed.push(p.id);
+    markDirty();
+    renderPhotos();
+  });
+  $file.addEventListener('change', async () => {
+    const files = [...$file.files];
+    $file.value = '';
+    if (!files.length) return;
+    st.busy = true;
+    renderPhotos();
+    let failed = 0;
+    for (const f of files) {
+      try {
+        const { blob, thumb } = await preparePhoto(f);
+        const pid = db.newId();
+        st.added.push({ id: pid, blob, thumb });
+        st.photos.push({ id: pid, url: objUrl(thumb), isNew: true });
+        markDirty();
+      } catch (err) { console.error(err); failed++; }
+    }
+    st.busy = false;
+    renderPhotos();
+    if (failed) toast(`${plural(failed, 'photo')} couldn’t be added`);
+  });
+  renderPhotos();
+
+  // cancel / save / delete
+  const fallback = existing ? `#/recipe/${encodeURIComponent(existing.id)}` : '#/';
+  document.getElementById('cancel').addEventListener('click', () => {
+    if (!leaveGuard()) return;
+    leaveGuard = null;
+    goBack(fallback);
+  });
+
+  document.getElementById('save').addEventListener('click', async () => {
+    if (st.busy) { toast('Wait for the photos to finish adding'); return; }
+    const now = Date.now();
+    const recipe = {
+      id: existing ? existing.id : db.newId(),
+      title: $title.value.trim() || 'Untitled recipe',
+      ingredients: st.ingredients.map((r) => r.t.trim()).filter(Boolean),
+      instructions: $steps.value.replace(/\s+$/, ''),
+      photoIds: st.photos.map((p) => p.id),
+      createdAt: existing ? existing.createdAt : now,
+      updatedAt: now
+    };
+    try {
+      await db.saveRecipe(recipe, { addPhotos: st.added, removePhotoIds: st.removed });
+    } catch (err) {
+      console.error(err);
+      toast(err && err.name === 'QuotaExceededError' ? 'Your phone is out of space for photos' : 'Couldn’t save the recipe');
+      return;
+    }
+    db.requestPersistence();
+    leaveGuard = null;
+    toast('Saved');
+    if (existing && depth() > 0) history.back();
+    else replaceWith(`#/recipe/${encodeURIComponent(recipe.id)}`);
+  });
+
+  document.getElementById('delete')?.addEventListener('click', async () => {
+    if (!confirm(`Delete “${existing.title}”? This can’t be undone.`)) return;
+    await db.deleteRecipe(existing.id);
+    leaveGuard = null;
+    toast('Recipe deleted');
+    history.replaceState(null, '', '#/');
+    route();
+  });
+}
+
+// ---------- shared recipe (from a link) ----------
+async function showImport(data) {
+  await viewHome();
+  let shared;
+  try {
+    shared = await decodeRecipe(data);
+  } catch (err) {
+    console.error(err);
+    history.replaceState(null, '', '#/');
+    toast('This recipe link is damaged or incomplete');
+    return route();
+  }
+  const preview = shared.ingredients.slice(0, 3);
+  const more = shared.ingredients.length - preview.length;
+  $sheet.innerHTML = `
+    <div class="sheet-backdrop"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-handle"></div>
+      <div class="stack-sm">
+        <span class="eyebrow">A friend shared a recipe</span>
+        <h1 id="sheet-title" class="h-display h-md" dir="auto">${esc(shared.title)}</h1>
+        <span class="meta">${plural(shared.ingredients.length, 'ingredient')}${shared.instructions.trim() ? ' · instructions included' : ''}</span>
+      </div>
+      ${preview.length ? `<div class="sheet-preview">
+        <ul class="ing-view ing-compact">${preview.map((x) => `<li dir="auto">${esc(x)}</li>`).join('')}</ul>
+        ${more > 0 ? `<span class="meta">+ ${more} more</span>` : ''}
+      </div>` : ''}
+      <p class="note">${icons.info}<span>Photos aren’t included in shared links. You can add your own after saving.</span></p>
+      <div class="stack-sm">
+        <button type="button" class="btn btn-primary btn-pill btn-block" id="import-add">Add to my cookbook</button>
+        <button type="button" class="btn btn-ghost btn-block" id="import-cancel">Not now</button>
+      </div>
+    </section>`;
+  document.getElementById('import-cancel').addEventListener('click', () => { history.replaceState(null, '', '#/'); route(); });
+  document.getElementById('import-add').addEventListener('click', async () => {
+    const now = Date.now();
+    const recipe = { id: db.newId(), ...shared, photoIds: [], createdAt: now, updatedAt: now };
+    await db.saveRecipe(recipe);
+    db.requestPersistence();
+    toast('Added to your cookbook');
+    history.replaceState(null, '', '#/');
+    history.pushState({ d: 1 }, '', `#/recipe/${encodeURIComponent(recipe.id)}`);
+    route();
+  });
+}
+
+// ---------- settings & backup ----------
+async function viewSettings() {
+  const recipes = await db.listRecipes();
+  const photoCount = recipes.reduce((n, r) => n + r.photoIds.length, 0);
+  let usage = null;
+  try { usage = (await navigator.storage.estimate()).usage; } catch {}
+  let persisted = false;
+  try { persisted = await navigator.storage.persisted(); } catch {}
+
+  let installRow;
+  if (isStandalone()) installRow = `<div class="row-static">${icons.phone}<span class="grow">Installed on this phone</span></div>`;
+  else if (installPrompt) installRow = `<button type="button" class="row-btn" data-install>${icons.phone}<span class="grow">Install on this phone</span></button>`;
+  else installRow = `<div class="row-static">${icons.phone}<span class="grow">To install, open Chrome’s ⋮ menu and choose <b>Add to Home screen</b> or <b>Install app</b>.</span></div>`;
+
+  setView('settings', 'Settings', `
+    <div class="screen settings">
+      <header class="settings-header">
+        <button type="button" class="round-btn plain" data-back aria-label="Back to cookbook">${icons.back}</button>
+        <h1 class="h-display h-md">Settings</h1>
+      </header>
+      <div class="content">
+        <section class="stack-sm">
+          <h2 class="label">On this phone</h2>
+          <div class="panel stack-sm">
+            <div class="split"><strong>${plural(recipes.length, 'recipe')} · ${plural(photoCount, 'photo')}</strong>
+              ${usage != null ? `<span class="meta">${formatBytes(usage)} used</span>` : ''}</div>
+            <p class="meta">Saved in this browser’s storage on the device${persisted ? ', protected from automatic clean-up' : ''}. Clearing site data or uninstalling deletes it – keep a backup.</p>
+          </div>
+        </section>
+        <section class="stack-sm">
+          <h2 class="label">Backup file</h2>
+          <div class="panel list-panel">
+            <button type="button" class="row-btn" id="export" ${recipes.length ? '' : 'disabled'}>${icons.download}<span class="grow">Export all recipes</span><span class="meta">.zip</span></button>
+            <button type="button" class="row-btn" id="restore">${icons.upload}<span class="grow">Restore from a backup file</span></button>
+            <input type="file" id="restore-file" accept=".zip,application/zip" hidden>
+          </div>
+        </section>
+        <section class="stack-sm">
+          <div class="label-row start"><h2 class="label">Google Drive</h2><span class="badge">Next step</span></div>
+          <div class="panel stack-sm">
+            <p>Back up automatically to your own Drive, and restore on a new phone.</p>
+            <button type="button" class="btn btn-outline btn-pill" disabled>Connect Google Drive</button>
+          </div>
+        </section>
+        <section class="stack-sm">
+          <h2 class="label">App</h2>
+          <div class="panel list-panel">
+            ${installRow}
+            <div class="row-static split"><span>Version</span><span class="meta">${APP_VERSION}</span></div>
+          </div>
+        </section>
+      </div>
+    </div>`);
+
+  $app.querySelector('[data-back]').addEventListener('click', () => goBack('#/'));
+  $app.querySelector('[data-install]')?.addEventListener('click', promptInstall);
+  document.getElementById('export').addEventListener('click', (e) => exportBackup(e.currentTarget));
+  const $restore = document.getElementById('restore-file');
+  document.getElementById('restore').addEventListener('click', () => $restore.click());
+  $restore.addEventListener('change', async () => {
+    const f = $restore.files[0];
+    $restore.value = '';
+    if (f) await restoreBackup(f);
+  });
+}
+
+const EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };
+const MIME = { webp: 'image/webp', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+
+async function exportBackup(button) {
+  button.disabled = true;
+  try {
+    const enc = new TextEncoder();
+    const recipes = await db.listRecipes();
+    const photos = await db.listPhotos();
+    const files = [{
+      name: 'recipes.json',
+      data: enc.encode(JSON.stringify({ app: 'cookbook', format: 1, exportedAt: new Date().toISOString(), recipes }, null, 1))
+    }];
+    for (const p of photos) {
+      files.push({ name: `photos/${p.id}.${EXT[p.blob.type] || 'jpg'}`, data: new Uint8Array(await p.blob.arrayBuffer()) });
+    }
+    const zip = makeZip(files);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(zip);
+    a.download = `cookbook-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(`Exported ${plural(recipes.length, 'recipe')}`);
+  } catch (err) {
+    console.error(err);
+    toast('Export failed');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+const validId = (id) => typeof id === 'string' && /^[\w-]{1,64}$/.test(id);
+
+async function restoreBackup(file) {
+  toast('Restoring…');
+  try {
+    const entries = await readZip(file);
+    const json = entries.get('recipes.json');
+    if (!json) throw new Error('No recipes.json');
+    const data = JSON.parse(new TextDecoder().decode(json));
+    if (!data || data.app !== 'cookbook' || !Array.isArray(data.recipes)) throw new Error('Not a Cookbook backup');
+
+    const photoFiles = new Map();
+    for (const [name, bytes] of entries) {
+      const m = /^photos\/([\w-]{1,64})\.(\w+)$/.exec(name);
+      if (m) photoFiles.set(m[1], new Blob([bytes], { type: MIME[m[2].toLowerCase()] || 'image/jpeg' }));
+    }
+
+    let added = 0, updated = 0, skipped = 0;
+    for (const raw of data.recipes) {
+      if (!raw || !validId(raw.id)) { skipped++; continue; }
+      const recipe = {
+        id: raw.id,
+        title: String(raw.title || 'Untitled recipe').slice(0, LIMITS.title),
+        ingredients: (Array.isArray(raw.ingredients) ? raw.ingredients : []).map((x) => String(x).slice(0, LIMITS.ingredient)),
+        instructions: String(raw.instructions || '').slice(0, LIMITS.instructions),
+        photoIds: (Array.isArray(raw.photoIds) ? raw.photoIds : []).filter((pid) => validId(pid) && photoFiles.has(pid)),
+        createdAt: Number(raw.createdAt) || Date.now(),
+        updatedAt: Number(raw.updatedAt) || Date.now()
+      };
+      const current = await db.getRecipe(recipe.id);
+      if (current && current.updatedAt >= recipe.updatedAt) { skipped++; continue; }
+      const addPhotos = [];
+      for (const pid of recipe.photoIds) {
+        const blob = photoFiles.get(pid);
+        let thumb = blob;
+        try { thumb = (await preparePhoto(blob)).thumb; } catch {}
+        addPhotos.push({ id: pid, blob, thumb });
+      }
+      const removePhotoIds = current ? current.photoIds.filter((pid) => !recipe.photoIds.includes(pid)) : [];
+      await db.saveRecipe(recipe, { addPhotos, removePhotoIds });
+      current ? updated++ : added++;
+    }
+    db.requestPersistence();
+    const parts = [];
+    if (added) parts.push(`${added} added`);
+    if (updated) parts.push(`${updated} updated`);
+    if (skipped) parts.push(`${skipped} already up to date`);
+    toast(`Restore done: ${parts.join(', ') || 'nothing to restore'}`);
+    route();
+  } catch (err) {
+    console.error(err);
+    toast('That file isn’t a Cookbook backup');
+  }
+}
+
+// ---------- service worker (offline + updates) ----------
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const offer = (worker) => toast('A new version is ready', { label: 'Refresh', run: () => worker.postMessage('skipWaiting') });
+    if (reg.waiting && hadController) offer(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
+    });
+  }).catch((err) => console.warn('Service worker not registered', err));
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    location.reload();
+  });
+}
+
+route();
