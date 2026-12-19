@@ -3,4 +3,4 @@
 // OAuth client ID → Web application). It is public by design: it only works on the
 // web addresses listed as "Authorized JavaScript origins" for that client.
 // Leave it empty to hide Drive backup.
-export const GOOGLE_CLIENT_ID = '';
+export const GOOGLE_CLIENT_ID = '669968016548-53190evor1nc1n5poiqesmj651reshcd.apps.googleusercontent.com';
