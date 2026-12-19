@@ -3,12 +3,14 @@
 // recipes") in a "Cookbook backups" folder in the user's Drive. The drive.file scope means
 // the app can only see and change files it created itself – nothing else in the Drive.
 // Drive keeps earlier versions of the file for about 30 days (File → Manage versions).
-import { GOOGLE_CLIENT_ID } from './config.js';
+import { GOOGLE_CLIENT_ID, GOOGLE_API_KEY } from './config.js';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const API = 'https://www.googleapis.com/drive/v3/';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const FOLDER_NAME = 'Cookbook backups';
+const SHARED_FOLDER = 'Cookbook shared';   // photos of shared recipes, public by link
+const SHARED_DAYS = 30;                     // then they go to the Drive trash
 const FILE_NAME = 'cookbook-backup.zip';
 const KEY = {
   connected: 'cookbook.drive.connected',
@@ -135,19 +137,19 @@ async function api(url, opts = {}) {
 
 const q = (s) => encodeURIComponent(s);
 
-async function findFolder() {
-  const res = await api(`files?q=${q(`name='${FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`)}&fields=files(id)&orderBy=createdTime&spaces=drive`);
+async function findFolder(name = FOLDER_NAME) {
+  const res = await api(`files?q=${q(`name='${name}' and mimeType='application/vnd.google-apps.folder' and trashed=false`)}&fields=files(id)&orderBy=createdTime&spaces=drive`);
   const { files } = await res.json();
   return files.length ? files[0].id : null;
 }
 
-async function ensureFolder() {
-  const found = await findFolder();
+async function ensureFolder(name = FOLDER_NAME) {
+  const found = await findFolder(name);
   if (found) return found;
   const res = await api('files?fields=id', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' })
+    body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder' })
   });
   return (await res.json()).id;
 }
@@ -162,15 +164,15 @@ async function findBackup(folderId) {
 }
 
 /** Uploads the zip, replacing the existing file's content (Drive keeps the old version). */
-async function upload(blob, folderId, fileId) {
-  const meta = fileId ? {} : { name: FILE_NAME, parents: [folderId], mimeType: 'application/zip' };
+async function upload(blob, folderId, fileId, name = FILE_NAME) {
+  const meta = fileId ? {} : { name, parents: [folderId], mimeType: 'application/zip' };
   const start = await api(`${UPLOAD}${fileId ? '/' + fileId : ''}?uploadType=resumable&fields=id`, {
     method: fileId ? 'PATCH' : 'POST',
     headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/zip', 'X-Upload-Content-Length': String(blob.size) },
     body: JSON.stringify(meta),
     allow404: !!fileId
   });
-  if (!start) return upload(blob, folderId, null); // the file was deleted from Drive: make a new one
+  if (!start) return upload(blob, folderId, null, name); // the file was deleted from Drive: make a new one
   const session = start.headers.get('Location');
   if (!session) throw new Error('Google Drive didn’t accept the upload');
   let res;
@@ -180,6 +182,7 @@ async function upload(blob, folderId, fileId) {
     throw new Error('No internet connection');
   }
   if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+  try { return (await res.json()).id; } catch { return null; }
 }
 
 // ---------- the app plugs in how to build and restore a backup ----------
@@ -218,6 +221,7 @@ export function backup({ interactive = false } = {}) {
       const existing = await findBackup(folder);
       await upload(blob, folder, existing && existing.id);
       ls.set(KEY.last, String(started));
+      cleanupShared().catch((e) => console.warn('Shared photo clean-up failed', e));
       setStatus('idle');
     } catch (err) {
       setStatus(err instanceof NeedsSignIn ? 'signin' : 'error', err.message);
@@ -310,4 +314,69 @@ export function disconnect() {
   clearTimeout(timer);
   [KEY.connected, KEY.email, KEY.last].forEach(ls.del);
   setStatus('idle');
+}
+
+// ---------- photos for shared recipes ----------
+// The sender's app uploads the photos as one zip to "Cookbook shared", readable by anyone
+// with the link, and puts its file id in the WhatsApp link. The friend's app downloads it
+// with the API key, so the friend needs no Google account. After SHARED_DAYS the file goes
+// to the Drive trash, and the link then brings only the text.
+
+export const sharedPhotoDays = SHARED_DAYS;
+/** Photo sharing needs this phone connected to Drive, and the app to have an API key. */
+export const canSharePhotos = () => isConnected() && !!GOOGLE_API_KEY;
+export const canReceivePhotos = () => !!GOOGLE_API_KEY;
+export const sharingSetUp = () => configured() && !!GOOGLE_API_KEY;
+
+/** Signs in again from a tap (for the share sheet's "Sign in" button). */
+export async function signInFromTap() {
+  await signIn(false);
+}
+
+/** Uploads a zip of photos and makes it readable by link. Returns the Drive file id. */
+export async function sharePhotos(zip) {
+  if (!tokenValid() && renewing) await renewing;
+  const folder = await ensureFolder(SHARED_FOLDER);
+  const id = await upload(zip, folder, null, `recipe-photos-${new Date().toISOString().slice(0, 10)}.zip`);
+  if (!id) throw new Error('Google Drive didn’t return the file');
+  await api(`files/${id}/permissions?fields=id`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'reader', type: 'anyone' })
+  });
+  return id;
+}
+
+const MAX_SHARED_ZIP = 25 * 1024 * 1024;
+
+/** Downloads a friend's shared photos zip (no sign-in needed). */
+export async function downloadShared(id) {
+  if (!/^[\w-]{10,200}$/.test(id)) throw new Error('Bad photo link');
+  let res;
+  try {
+    res = await fetch(`${API}files/${encodeURIComponent(id)}?alt=media&key=${encodeURIComponent(GOOGLE_API_KEY)}`);
+  } catch {
+    throw new Error('No internet connection');
+  }
+  if (res.status === 404 || res.status === 403) throw new Error('The photos are no longer available');
+  if (!res.ok) throw new Error(`Couldn’t download the photos (${res.status})`);
+  if (Number(res.headers.get('Content-Length')) > MAX_SHARED_ZIP) throw new Error('The photos are too large');
+  const blob = await res.blob();
+  if (blob.size > MAX_SHARED_ZIP) throw new Error('The photos are too large');
+  return blob;
+}
+
+/** Moves shared-photo files older than SHARED_DAYS to the Drive trash. At most once a day. */
+const CLEANUP_KEY = 'cookbook.drive.sharedCleanup';
+async function cleanupShared() {
+  if (Date.now() - (Number(ls.get(CLEANUP_KEY)) || 0) < 86400000) return;
+  const folder = await findFolder(SHARED_FOLDER);
+  ls.set(CLEANUP_KEY, String(Date.now()));
+  if (!folder) return;
+  const cutoff = new Date(Date.now() - SHARED_DAYS * 86400000).toISOString();
+  const res = await api(`files?q=${q(`'${folder}' in parents and trashed=false and createdTime < '${cutoff}'`)}&fields=files(id)&spaces=drive&pageSize=100`);
+  const { files } = await res.json();
+  for (const f of files) {
+    await api(`files/${f.id}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
+  }
 }

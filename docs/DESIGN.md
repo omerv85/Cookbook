@@ -48,10 +48,24 @@ No server needed – the recipe travels inside the link itself.
 Size: a typical recipe compresses to about 1–3 KB of link, which WhatsApp handles
 fine; the link just looks long in the chat.
 
-**Photos are not included** – they're far too big for a link. Option for later:
-once Google Drive is connected, upload the recipe's photos to the sender's Drive as
-"anyone with the link" files and put their IDs in the link, so the friend's app
-downloads them. Needs testing.
+**Photos travel through the sender's Google Drive** – they're far too big for a link.
+
+- If the recipe has photos and the sender's app is connected to Drive, Share opens a
+  sheet: "Uploading 3 photos to your Google Drive…", then **Send on WhatsApp**.
+  The app zips up to 10 photos into one file in a **Cookbook shared** folder, makes it
+  readable by anyone with the link, and adds its file id (`p`) and photo count (`n`)
+  to the link's JSON. The link stays short (~170 characters plus the recipe text).
+- The same upload is reused for 20 days if the recipe's photos haven't changed, so
+  sharing again opens WhatsApp straight away.
+- Files in **Cookbook shared** older than 30 days go to the Drive trash (checked at
+  most once a day, after a backup). A link opened later brings only the text.
+- The friend's import sheet says "Includes 3 photos". **Add to my cookbook**
+  downloads the zip with the app's Google API key – no Google account needed –
+  re-encodes each photo on the phone (as for photos added there), and saves the
+  recipe with them. If the download fails, the recipe is saved without photos and a
+  message says why.
+- Not connected to Drive, or no API key in `js/config.js`: the sheet explains and
+  offers **Send without photos**. Recipes without photos skip the sheet.
 
 ## Hebrew (right-to-left) recipes
 
@@ -128,6 +142,8 @@ file is used for manual export/restore and for Google Drive backup.
 - **Restore from Drive:** merges, the same as restoring from a file (newer copy of
   each recipe wins; nothing on the phone is deleted).
 - **Disconnect:** stops backups from this phone; the file stays in Drive.
+- **Shared photos:** see "Sharing a recipe over WhatsApp" – they use a separate
+  **Cookbook shared** folder.
 
 ## Install on Android (PWA)
 

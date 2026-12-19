@@ -1,11 +1,11 @@
 import * as db from './db.js';
 import { preparePhoto } from './photos.js';
-import { decodeRecipe, whatsappUrl, LIMITS } from './share.js';
+import { decodeRecipe, whatsappUrl, LIMITS, MAX_SHARED_PHOTOS } from './share.js';
 import { makeZip, readZip } from './zip.js';
 import * as drive from './drive.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.4';
+const APP_VERSION = '0.5';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
@@ -402,14 +402,7 @@ async function viewRecipe(id) {
   track?.addEventListener('click', (e) => { const img = e.target.closest('img'); if (img) openViewer(big, +img.dataset.i); });
   $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => openViewer(big, +b.dataset.view)));
 
-  document.getElementById('share').addEventListener('click', async () => {
-    try {
-      window.open(await whatsappUrl(r), '_blank', 'noopener');
-    } catch (err) {
-      toast('Couldn’t create the share link');
-      console.error(err);
-    }
-  });
+  document.getElementById('share').addEventListener('click', () => shareRecipe(r, photos));
 }
 
 function openViewer(list, start) {
@@ -672,6 +665,145 @@ async function viewEdit(id) {
   });
 }
 
+// ---------- sharing a recipe (with photos through the sender's Drive) ----------
+const SHARE_CACHE = 'cookbook.share.';   // + recipe id → the photos zip already uploaded
+const REUSE_DAYS = 20;                    // reuse it while friends still have 10+ days to open it
+
+const photoSig = (r) => r.photoIds.slice(0, MAX_SHARED_PHOTOS).join();
+
+function cachedSharedPhotos(r) {
+  try {
+    const c = JSON.parse(localStorage.getItem(SHARE_CACHE + r.id));
+    if (c && c.sig === photoSig(r) && Date.now() - c.at < REUSE_DAYS * 86400000) return { id: c.id, count: c.count };
+  } catch {}
+  return null;
+}
+
+async function openWhatsApp(r, sharedPhotos) {
+  try {
+    window.open(await whatsappUrl(r, sharedPhotos), '_blank', 'noopener');
+  } catch (err) {
+    console.error(err);
+    toast('Couldn’t create the share link');
+  }
+}
+
+function shareRecipe(r, photos) {
+  if (!photos.length) return openWhatsApp(r, null);
+  const cached = drive.canSharePhotos() && cachedSharedPhotos(r);
+  if (cached) return openWhatsApp(r, cached);
+  if (drive.canSharePhotos()) drive.renewOnTap();
+  openShareSheet(r, photos);
+}
+
+function openShareSheet(r, photos) {
+  const sending = photos.slice(0, MAX_SHARED_PHOTOS);
+  const n = plural(sending.length, 'photo');
+  $sheet.innerHTML = `
+    <div class="sheet-backdrop" data-close></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-handle"></div>
+      <div class="stack-sm">
+        <span class="eyebrow">Share on WhatsApp</span>
+        <h2 id="sheet-title" class="h-display h-md" dir="auto">${esc(r.title)}</h2>
+      </div>
+      <p class="note">${icons.info}<span id="share-status"></span></p>
+      <div class="stack-sm">
+        <button type="button" class="btn btn-green btn-pill btn-block" id="share-send"></button>
+        <button type="button" class="btn btn-ghost btn-block" id="share-alt"></button>
+      </div>
+    </section>`;
+  const $panel = $sheet.querySelector('.sheet');
+  const $status = document.getElementById('share-status');
+  const $send = document.getElementById('share-send');
+  const $alt = document.getElementById('share-alt');
+  let shared = null;
+  let onSend = () => {};
+  let onAlt = closeSheet;
+  $sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+  $send.addEventListener('click', () => onSend());
+  $alt.addEventListener('click', () => onAlt());
+  const sendText = () => { closeSheet(); openWhatsApp(r, null); };
+
+  const show = (state, message = '') => {
+    if (!$panel.isConnected) return;
+    let send = `${icons.chat}<span>Send on WhatsApp</span>`;
+    let alt = 'Cancel';
+    $send.disabled = false;
+    onSend = () => { closeSheet(); openWhatsApp(r, shared); };
+    onAlt = closeSheet;
+    if (state === 'off') {
+      $status.textContent = drive.sharingSetUp()
+        ? 'To send the photos too, connect Google Drive in Settings. The text is sent either way.'
+        : 'Photo sharing isn’t set up in this app yet, so only the text is sent.';
+      send = `${icons.chat}<span>Send without photos</span>`;
+      onSend = sendText;
+    } else if (state === 'uploading') {
+      $status.textContent = `Uploading ${n} to your Google Drive…`;
+      $send.disabled = true;
+      alt = 'Send without photos';
+      onAlt = sendText;
+    } else if (state === 'ready') {
+      $status.textContent = `${n} ready. Anyone with the link can see them for ${drive.sharedPhotoDays} days.`;
+    } else if (state === 'signin') {
+      $status.textContent = 'Google needs you to sign in to upload the photos.';
+      send = `${icons.cloud}<span>Sign in to Google</span>`;
+      onSend = async () => {
+        try { await drive.signInFromTap(); upload(); } catch (err) { console.error(err); show('error', err.message); }
+      };
+      alt = 'Send without photos';
+      onAlt = sendText;
+    } else {
+      $status.textContent = `The photos couldn’t be uploaded: ${message}`;
+      send = '<span>Try again</span>';
+      onSend = upload;
+      alt = 'Send without photos';
+      onAlt = sendText;
+    }
+    $send.innerHTML = send;
+    $alt.textContent = alt;
+  };
+
+  async function upload() {
+    show('uploading');
+    try {
+      const files = [];
+      for (const [i, p] of sending.entries()) {
+        files.push({ name: `photos/${i + 1}.${EXT[p.blob.type] || 'jpg'}`, data: new Uint8Array(await p.blob.arrayBuffer()) });
+      }
+      const id = await drive.sharePhotos(makeZip(files));
+      shared = { id, count: sending.length };
+      try { localStorage.setItem(SHARE_CACHE + r.id, JSON.stringify({ ...shared, sig: photoSig(r), at: Date.now() })); } catch {}
+      show('ready');
+    } catch (err) {
+      console.error(err);
+      show(err instanceof drive.NeedsSignIn ? 'signin' : 'error', err.message);
+    }
+  }
+
+  if (drive.canSharePhotos()) upload();
+  else show('off');
+}
+
+/** Downloads a friend's shared photos and prepares them like photos added on this phone. */
+async function receivePhotos(sharedPhotos) {
+  const entries = await readZip(await drive.downloadShared(sharedPhotos.id));
+  const images = [...entries]
+    .map(([name, bytes]) => ({ m: /^photos\/(\d{1,3})\.(webp|jpe?g|png)$/i.exec(name), bytes }))
+    .filter((x) => x.m)
+    .sort((a, b) => a.m[1] - b.m[1])
+    .slice(0, MAX_SHARED_PHOTOS);
+  const out = [];
+  for (const { m, bytes } of images) {
+    try {
+      const { blob, thumb } = await preparePhoto(new Blob([bytes], { type: MIME[m[2].toLowerCase()] || 'image/jpeg' }));
+      out.push({ id: db.newId(), blob, thumb });
+    } catch (err) { console.warn('Skipped a shared photo', err); }
+  }
+  if (!out.length) throw new Error('The photos couldn’t be read');
+  return out;
+}
+
 // ---------- shared recipe (from a link) ----------
 async function showImport(data) {
   await viewHome();
@@ -684,6 +816,10 @@ async function showImport(data) {
     toast('This recipe link is damaged or incomplete');
     return route();
   }
+  const withPhotos = !!(shared.photos && drive.canReceivePhotos());
+  const photoNote = withPhotos
+    ? `<p class="note">${icons.camera}<span>Includes ${plural(shared.photos.count, 'photo')}, downloaded when you add the recipe.</span></p>`
+    : `<p class="note">${icons.info}<span>No photos came with this recipe. You can add your own after saving.</span></p>`;
   const preview = shared.ingredients.slice(0, 3);
   const more = shared.ingredients.length - preview.length;
   $sheet.innerHTML = `
@@ -699,20 +835,37 @@ async function showImport(data) {
         <ul class="ing-view ing-compact">${preview.map((x) => `<li dir="auto">${esc(x)}</li>`).join('')}</ul>
         ${more > 0 ? `<span class="meta">+ ${more} more</span>` : ''}
       </div>` : ''}
-      <p class="note">${icons.info}<span>Photos aren’t included in shared links. You can add your own after saving.</span></p>
+      ${photoNote}
       <div class="stack-sm">
         <button type="button" class="btn btn-primary btn-pill btn-block" id="import-add">Add to my cookbook</button>
         <button type="button" class="btn btn-ghost btn-block" id="import-cancel">Not now</button>
       </div>
     </section>`;
   document.getElementById('import-cancel').addEventListener('click', () => { history.replaceState(null, '', '#/'); route(); });
-  document.getElementById('import-add').addEventListener('click', async () => {
+  document.getElementById('import-add').addEventListener('click', async (e) => {
     drive.renewOnTap();
+    const button = e.currentTarget;
+    button.disabled = true;
+    let addPhotos = [];
+    let photoProblem = '';
+    if (withPhotos) {
+      button.textContent = `Adding ${plural(shared.photos.count, 'photo')}…`;
+      try { addPhotos = await receivePhotos(shared.photos); } catch (err) { console.error(err); photoProblem = err.message; }
+    }
+    const { photos: _ignored, ...text } = shared;
     const now = Date.now();
-    const recipe = { id: db.newId(), ...shared, photoIds: [], createdAt: now, updatedAt: now };
-    await db.saveRecipe(recipe);
+    const recipe = { id: db.newId(), ...text, photoIds: addPhotos.map((p) => p.id), createdAt: now, updatedAt: now };
+    try {
+      await db.saveRecipe(recipe, { addPhotos });
+    } catch (err) {
+      console.error(err);
+      button.disabled = false;
+      button.textContent = 'Add to my cookbook';
+      toast(err && err.name === 'QuotaExceededError' ? 'Your phone is out of space for photos' : 'Couldn’t save the recipe');
+      return;
+    }
     db.requestPersistence();
-    toast('Added to your cookbook');
+    toast(photoProblem ? `Recipe added without photos – ${photoProblem.charAt(0).toLowerCase() + photoProblem.slice(1)}` : 'Added to your cookbook');
     history.replaceState(null, '', '#/');
     history.pushState({ d: 1 }, '', `#/recipe/${encodeURIComponent(recipe.id)}`);
     route();

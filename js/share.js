@@ -1,5 +1,7 @@
 // Packs a recipe's text into a link (no server): #r=<format><base64url data>
 //   format "1" = deflate-raw compressed JSON, "0" = plain JSON
+//   JSON: { v: 1, t: title, i: ingredients[], s: instructions, p?: Drive file id of the
+//           photos zip, n?: number of photos }
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -41,8 +43,12 @@ async function readLimited(stream, limit) {
 
 const canCompress = typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
 
-export async function encodeRecipe(r) {
-  const raw = enc.encode(JSON.stringify({ v: 1, t: r.title, i: r.ingredients, s: r.instructions }));
+export const MAX_SHARED_PHOTOS = 10;
+
+export async function encodeRecipe(r, photos) {
+  const o = { v: 1, t: r.title, i: r.ingredients, s: r.instructions };
+  if (photos) { o.p = photos.id; o.n = photos.count; }
+  const raw = enc.encode(JSON.stringify(o));
   if (canCompress) {
     const packed = await readLimited(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw')), Infinity);
     return '1' + toB64url(packed);
@@ -52,7 +58,7 @@ export async function encodeRecipe(r) {
 
 const str = (v, max) => (typeof v === 'string' ? v : '').slice(0, max);
 
-/** Returns { title, ingredients, instructions } or throws. */
+/** Returns { title, ingredients, instructions, photos: { id, count } | null } or throws. */
 export async function decodeRecipe(data) {
   const kind = data[0];
   const bytes = fromB64url(data.slice(1));
@@ -75,16 +81,19 @@ export async function decodeRecipe(data) {
     .filter(Boolean);
   const instructions = str(o.s, LIMITS.instructions);
   if (!title && !ingredients.length && !instructions.trim()) throw new Error('The shared recipe is empty');
-  return { title: title || 'Shared recipe', ingredients, instructions };
+  const photos = typeof o.p === 'string' && /^[\w-]{10,200}$/.test(o.p)
+    ? { id: o.p, count: Math.max(1, Math.min(MAX_SHARED_PHOTOS, Number(o.n) | 0)) }
+    : null;
+  return { title: title || 'Shared recipe', ingredients, instructions, photos };
 }
 
-export async function shareLink(recipe) {
+export async function shareLink(recipe, photos) {
   const base = location.origin + location.pathname;
-  return base + '#r=' + (await encodeRecipe(recipe));
+  return base + '#r=' + (await encodeRecipe(recipe, photos));
 }
 
-export async function whatsappUrl(recipe) {
-  const link = await shareLink(recipe);
+export async function whatsappUrl(recipe, photos) {
+  const link = await shareLink(recipe, photos);
   const text = `${recipe.title}\n\nA recipe from my Cookbook – tap the link to add it to yours:\n${link}`;
   return 'https://wa.me/?text=' + encodeURIComponent(text);
 }
