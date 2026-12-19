@@ -94,6 +94,22 @@ async function signIn(consent) {
   });
 }
 
+/**
+ * Call first thing in a tap that changes recipes (Save, Delete, reorder…). If Google's
+ * one-hour pass has run out or is about to, renews it now: Google only lets a sign-in
+ * window open straight after a tap. For an account that already allowed access, the
+ * window flashes and closes by itself. If it can't open, the reminder takes over.
+ */
+let renewing = null;
+export function renewOnTap() {
+  if (!isConnected() || renewing) return;
+  if (token && token.exp > Date.now() + 5 * 60000) return;
+  if (!window.google?.accounts?.oauth2) return; // sign-in script not loaded (offline)
+  renewing = signIn(false)
+    .catch((err) => console.warn('Google pass not renewed', err))
+    .finally(() => { renewing = null; });
+}
+
 // ---------- Drive API ----------
 async function api(url, opts = {}) {
   if (!tokenValid()) throw new NeedsSignIn();
@@ -191,6 +207,7 @@ export function backup({ interactive = false } = {}) {
   running = (async () => {
     setStatus('working');
     try {
+      if (!tokenValid() && renewing) await renewing;
       if (!tokenValid()) {
         if (!interactive) throw new NeedsSignIn();
         await signIn(false);

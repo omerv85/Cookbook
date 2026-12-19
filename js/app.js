@@ -5,7 +5,7 @@ import { makeZip, readZip } from './zip.js';
 import * as drive from './drive.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.3';
+const APP_VERSION = '0.4';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
@@ -285,7 +285,7 @@ function enableCardDrag($list, onDrop) {
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
       const ids = [...$list.children].map((c) => c.dataset.id);
-      if (ids.join() !== startOrder) onDrop(ids);
+      if (ids.join() !== startOrder) { drive.renewOnTap(); onDrop(ids); }
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', end);
@@ -635,6 +635,7 @@ async function viewEdit(id) {
 
   document.getElementById('save').addEventListener('click', async () => {
     if (st.busy) { toast('Wait for the photos to finish adding'); return; }
+    drive.renewOnTap();
     const now = Date.now();
     const recipe = {
       id: existing ? existing.id : db.newId(),
@@ -662,6 +663,7 @@ async function viewEdit(id) {
 
   document.getElementById('delete')?.addEventListener('click', async () => {
     if (!confirm(`Delete “${existing.title}”? This can’t be undone.`)) return;
+    drive.renewOnTap();
     await db.deleteRecipe(existing.id);
     leaveGuard = null;
     toast('Recipe deleted');
@@ -705,6 +707,7 @@ async function showImport(data) {
     </section>`;
   document.getElementById('import-cancel').addEventListener('click', () => { history.replaceState(null, '', '#/'); route(); });
   document.getElementById('import-add').addEventListener('click', async () => {
+    drive.renewOnTap();
     const now = Date.now();
     const recipe = { id: db.newId(), ...shared, photoIds: [], createdAt: now, updatedAt: now };
     await db.saveRecipe(recipe);

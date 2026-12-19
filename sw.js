@@ -1,7 +1,7 @@
 // Service worker: keeps the app's own files on the phone so it opens offline,
 // and picks up new versions in the background.
 // Change VERSION on every release, or phones keep running the old cached files.
-const VERSION = 'cookbook-v4';
+const VERSION = 'cookbook-v5';
 const FONT_CACHE = 'cookbook-fonts';
 const SHELL = [
   './',

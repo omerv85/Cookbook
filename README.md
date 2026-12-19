@@ -9,7 +9,7 @@ Hebrew or English.
 - Backup to a file, and automatic backup to Google Drive
 - Share a recipe over WhatsApp as a link (text only, no server)
 
-Status: version 0.3. Design: [docs/DESIGN.md](docs/DESIGN.md).
+Status: version 0.4. Design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run it locally
 

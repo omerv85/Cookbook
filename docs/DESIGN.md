@@ -116,9 +116,11 @@ file is used for manual export/restore and for Google Drive backup.
   restore), and straight away when the app is closed or switched away from, if
   changes are waiting. Plus a **Back up now** button.
 - **Sign-in:** Google's access lasts about an hour and can't be renewed without a
-  tap. When a change can't be backed up for that reason, a message offers
-  **Back up** (once per app session); one tap re-signs in, usually without
-  questions. Settings always shows the state (backed up / changes waiting /
+  tap. So the taps that change recipes (Save, Delete, Add to my cookbook,
+  dropping a card in arrange mode) renew it when it has run out or has under
+  5 minutes left: a Google window flashes and closes by itself, and the backup
+  runs as usual. If that window can't open or is closed, a message offers
+  **Back up** (once per app session); one tap re-signs in. Settings always shows the state (backed up / changes waiting /
   sign in again / error).
 - **Connecting:** if a backup already exists in Drive (a new phone, or after
   reinstalling), its recipes are merged in first, then everything is backed up –
