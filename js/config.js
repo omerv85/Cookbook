@@ -1,0 +1,6 @@
+// Google sign-in for Drive backup.
+// The OAuth Client ID comes from Google Cloud Console (APIs & Services → Credentials →
+// OAuth client ID → Web application). It is public by design: it only works on the
+// web addresses listed as "Authorized JavaScript origins" for that client.
+// Leave it empty to hide Drive backup.
+export const GOOGLE_CLIENT_ID = '';

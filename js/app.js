@@ -2,9 +2,10 @@ import * as db from './db.js';
 import { preparePhoto } from './photos.js';
 import { decodeRecipe, whatsappUrl, LIMITS } from './share.js';
 import { makeZip, readZip } from './zip.js';
+import * as drive from './drive.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.2';
+const APP_VERSION = '0.3';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
@@ -752,13 +753,7 @@ async function viewSettings() {
             <input type="file" id="restore-file" accept=".zip,application/zip" hidden>
           </div>
         </section>
-        <section class="stack-sm">
-          <div class="label-row start"><h2 class="label">Google Drive</h2><span class="badge">Next step</span></div>
-          <div class="panel stack-sm">
-            <p>Back up automatically to your own Drive, and restore on a new phone.</p>
-            <button type="button" class="btn btn-outline btn-pill" disabled>Connect Google Drive</button>
-          </div>
-        </section>
+        <section class="stack-sm" id="drive-section"></section>
         <section class="stack-sm">
           <h2 class="label">App</h2>
           <div class="panel list-panel">
@@ -771,6 +766,8 @@ async function viewSettings() {
 
   $app.querySelector('[data-back]').addEventListener('click', () => goBack('#/'));
   $app.querySelector('[data-install]')?.addEventListener('click', promptInstall);
+  renderDriveSection();
+  drive.preload().catch(() => {});
   document.getElementById('export').addEventListener('click', (e) => exportBackup(e.currentTarget));
   const $restore = document.getElementById('restore-file');
   document.getElementById('restore').addEventListener('click', () => $restore.click());
@@ -784,20 +781,25 @@ async function viewSettings() {
 const EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };
 const MIME = { webp: 'image/webp', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
 
+/** The backup file: recipes.json plus every photo, as a zip. */
+async function buildBackupZip() {
+  const enc = new TextEncoder();
+  const recipes = await db.listRecipes();
+  const photos = await db.listPhotos();
+  const files = [{
+    name: 'recipes.json',
+    data: enc.encode(JSON.stringify({ app: 'cookbook', format: 1, exportedAt: new Date().toISOString(), recipes }, null, 1))
+  }];
+  for (const p of photos) {
+    files.push({ name: `photos/${p.id}.${EXT[p.blob.type] || 'jpg'}`, data: new Uint8Array(await p.blob.arrayBuffer()) });
+  }
+  return { zip: makeZip(files), count: recipes.length };
+}
+
 async function exportBackup(button) {
   button.disabled = true;
   try {
-    const enc = new TextEncoder();
-    const recipes = await db.listRecipes();
-    const photos = await db.listPhotos();
-    const files = [{
-      name: 'recipes.json',
-      data: enc.encode(JSON.stringify({ app: 'cookbook', format: 1, exportedAt: new Date().toISOString(), recipes }, null, 1))
-    }];
-    for (const p of photos) {
-      files.push({ name: `photos/${p.id}.${EXT[p.blob.type] || 'jpg'}`, data: new Uint8Array(await p.blob.arrayBuffer()) });
-    }
-    const zip = makeZip(files);
+    const { zip, count } = await buildBackupZip();
     const a = document.createElement('a');
     a.href = URL.createObjectURL(zip);
     a.download = `cookbook-backup-${new Date().toISOString().slice(0, 10)}.zip`;
@@ -805,7 +807,7 @@ async function exportBackup(button) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    toast(`Exported ${plural(recipes.length, 'recipe')}`);
+    toast(`Exported ${plural(count, 'recipe')}`);
   } catch (err) {
     console.error(err);
     toast('Export failed');
@@ -869,6 +871,91 @@ async function restoreBackup(file) {
     toast('That file isn’t a Cookbook backup');
   }
 }
+
+// ---------- Google Drive backup ----------
+function backupAgo(ts) {
+  const mins = Math.round((Date.now() - ts) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const time = new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${relativeDate(ts)}, ${time}`;
+}
+
+function renderDriveSection() {
+  const $s = document.getElementById('drive-section');
+  if (!$s) return;
+  const head = `<h2 class="label">Google Drive</h2>`;
+
+  if (!drive.configured()) {
+    $s.innerHTML = `${head}<div class="panel stack-sm">
+      <p>Back up automatically to your own Google Drive, and restore on a new phone.</p>
+      <p class="meta">Not set up in this copy of the app yet.</p></div>`;
+    return;
+  }
+
+  const busy = drive.status.state === 'working';
+  if (!drive.isConnected()) {
+    $s.innerHTML = `${head}<div class="panel stack-sm">
+      <p>Back up automatically to a <b>Cookbook backups</b> folder in your Google Drive. If you already have a backup there, its recipes are added to this phone.</p>
+      <p class="meta">The app can only see files it creates – nothing else in your Drive.</p>
+      ${drive.status.state === 'error' ? `<p class="meta drive-error">${esc(drive.status.message)}</p>` : ''}
+      <button type="button" class="btn btn-green btn-pill" id="drive-connect" ${busy ? 'disabled' : ''}>${icons.cloud}<span>${busy ? 'Connecting…' : 'Connect Google Drive'}</span></button>
+    </div>`;
+    document.getElementById('drive-connect').addEventListener('click', async () => {
+      try {
+        const { restored } = await drive.connect();
+        toast(restored ? 'Connected – your Drive backup was added' : 'Connected – backups are on');
+      } catch (err) { console.error(err); }
+    });
+    return;
+  }
+
+  let line;
+  const st = drive.status;
+  if (st.state === 'working') line = 'Backing up…';
+  else if (st.state === 'signin') line = '<span class="drive-error">Sign in again to back up your latest changes</span>';
+  else if (st.state === 'error') line = `<span class="drive-error">Last backup didn’t work: ${esc(st.message)}</span>`;
+  else if (drive.hasPending()) line = drive.lastBackup() ? `Changes waiting · last backup ${backupAgo(drive.lastBackup())}` : 'Changes waiting to back up';
+  else line = drive.lastBackup() ? `Backed up ${backupAgo(drive.lastBackup())}` : 'Nothing backed up yet';
+
+  $s.innerHTML = `${head}<div class="panel list-panel">
+      <div class="row-static">${icons.cloud}<span class="grow stack-xs"><span>${line}</span>
+        ${drive.accountEmail() ? `<span class="meta">${esc(drive.accountEmail())}</span>` : ''}</span></div>
+      <button type="button" class="row-btn" id="drive-backup" ${busy ? 'disabled' : ''}>${icons.upload}<span class="grow">Back up now</span></button>
+      <button type="button" class="row-btn" id="drive-restore" ${busy ? 'disabled' : ''}>${icons.download}<span class="grow">Restore from Drive</span></button>
+      <button type="button" class="row-btn" id="drive-disconnect" ${busy ? 'disabled' : ''}>${icons.close}<span class="grow">Disconnect</span></button>
+    </div>
+    <p class="hint">Backs up a few seconds after each change. Drive keeps older copies for about 30 days.</p>`;
+  document.getElementById('drive-backup').addEventListener('click', backupNowFromTap);
+  document.getElementById('drive-restore').addEventListener('click', async () => {
+    try {
+      if (!(await drive.restore())) toast('No backup in your Drive yet');
+    } catch (err) { console.error(err); }
+  });
+  document.getElementById('drive-disconnect').addEventListener('click', () => {
+    if (!confirm('Stop backing up to Google Drive from this phone? The backup already in your Drive stays there.')) return;
+    drive.disconnect();
+    toast('Disconnected from Google Drive');
+  });
+}
+
+async function backupNowFromTap() {
+  try {
+    await drive.backup({ interactive: true });
+    toast('Backed up to Google Drive');
+  } catch (err) { console.error(err); if (currentView !== 'settings') toast(err.message); }
+}
+
+drive.events.addEventListener('change', () => { if (currentView === 'settings') renderDriveSection(); });
+drive.events.addEventListener('needsignin', () => {
+  toast('Changes not backed up – Google needs you to sign in', { label: 'Back up', run: backupNowFromTap }, 10000);
+});
+db.onChange(drive.noteChange);
+drive.init({
+  buildZip: async () => (await buildBackupZip()).zip,
+  restoreZip: (blob) => restoreBackup(blob),
+  countRecipes: async () => (await db.listRecipes()).length
+});
 
 // ---------- service worker (offline + updates) ----------
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {

@@ -44,6 +44,11 @@ async function run(stores, mode, fn) {
 
 export const newId = () => crypto.randomUUID();
 
+// Lets the app hear about every change (used for Drive backup).
+const listeners = new Set();
+export const onChange = (fn) => listeners.add(fn);
+const changed = (v) => { listeners.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } }); return v; };
+
 export function listRecipes() {
   return run(['recipes'], 'readonly', (tx) => wrap(tx.objectStore('recipes').getAll()));
 }
@@ -72,7 +77,7 @@ export function saveRecipe(recipe, { addPhotos = [], removePhotoIds = [] } = {})
     for (const id of removePhotoIds) photos.delete(id);
     tx.objectStore('recipes').put(recipe);
     return recipe;
-  });
+  }).then(changed);
 }
 
 /** Saves the user's own order: recipe ids top to bottom. Doesn't change updatedAt. */
@@ -84,7 +89,7 @@ export function setOrder(ids) {
     for (const r of all) {
       if (pos.has(r.id) && r.pos !== pos.get(r.id)) { r.pos = pos.get(r.id); store.put(r); }
     }
-  });
+  }).then(changed);
 }
 
 export function deleteRecipe(id) {
@@ -92,7 +97,7 @@ export function deleteRecipe(id) {
     const keys = await wrap(tx.objectStore('photos').index('recipeId').getAllKeys(id));
     for (const k of keys) tx.objectStore('photos').delete(k);
     tx.objectStore('recipes').delete(id);
-  });
+  }).then(changed);
 }
 
 /** Asks the browser not to clear our data when the phone runs low on space. */

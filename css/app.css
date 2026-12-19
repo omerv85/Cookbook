@@ -171,6 +171,8 @@ img { display: block; }
 .list-panel > input + .row-static { border-top: 0; }
 .row-static.split { min-height: 48px; color: var(--muted); font-size: 14px; }
 .row-static svg, .row-btn svg { flex-shrink: 0; }
+.stack-xs { display: flex; flex-direction: column; gap: 2px; }
+.drive-error { color: var(--danger); }
 
 /* ---------- sheet & viewer ---------- */
 .sheet-backdrop { position: fixed; inset: 0; background: rgba(28,27,25,0.45); z-index: 20; }

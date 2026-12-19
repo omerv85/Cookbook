@@ -24,17 +24,19 @@ export const icons = {
   upload: svg('<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>', { width: 1.8 }),
   sort: svg('<path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5"/>', { size: 18, width: 2 }),
   check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', { size: 20, width: 2.4 }),
+  cloud: svg('<path d="M7 18h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.4 9.1 4.5 4.5 0 0 0 7 18z"/>', { width: 1.8 }),
   info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>', { size: 18 })
 };
 
 let toastTimer;
-export function toast(message, action) {
+/** Shows a message. With an action it stays until tapped, unless ms is given. */
+export function toast(message, action, ms) {
   const el = document.getElementById('toast');
   el.innerHTML = `<span>${esc(message)}</span>` + (action ? `<button type="button">${esc(action.label)}</button>` : '');
   if (action) el.querySelector('button').onclick = () => { el.hidden = true; action.run(); };
   el.hidden = false;
   clearTimeout(toastTimer);
-  if (!action) toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+  if (!action || ms) toastTimer = setTimeout(() => { el.hidden = true; }, ms || 3500);
 }
 
 const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });

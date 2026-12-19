@@ -1,8 +1,8 @@
 # Cookbook – design
 
 A personal recipe journal. Mobile first, served as a web page, installable on
-Android as a PWA. Everything is stored on the device; Google Drive backup comes
-next.
+Android as a PWA. Everything is stored on the device, with automatic backup to the user's
+Google Drive.
 
 Screen mockups: [design canvas](https://claude.ai/artifact/NFiZxF2LKy6CzZ94rcnGp8)
 (private to the owner).
@@ -15,7 +15,7 @@ Screen mockups: [design canvas](https://claude.ai/artifact/NFiZxF2LKy6CzZ94rcnGp
 | 2 | **Recipe page** | Swipeable photo header with Back and **Edit**; title and dates; ingredients as a plain read-only list; free-text instructions with line breaks kept; photo grid (tap to view full screen). |
 | 3 | **New / edit recipe** | Cancel / Save bar; title field; ingredient rows (drag to reorder, × to remove, **Add ingredient**, pasting a multi-line list splits into rows); instructions textarea; photos grid with remove and **Add photo** (camera or gallery); **Delete recipe** (with confirm). New recipe uses the same screen, empty. |
 | 4 | **First run** | Empty-state illustration, **Add your first recipe**, "Restore from a backup" link, **Install on your phone** card. |
-| 5 | **Settings & backup** | Storage used on this phone, export all recipes (.zip), restore from a file, Google Drive section (next step), install app, version. |
+| 5 | **Settings & backup** | Storage used on this phone, export all recipes (.zip), restore from a file, Google Drive section (connect, backup status, back up now, restore from Drive, disconnect), install app, version. |
 | 6 | **Shared recipe (incoming)** | Opened from a friend's link: bottom sheet over the home screen with the recipe title, ingredient count and first few ingredients, a note that photos aren't included, **Add to my cookbook** / **Not now**. |
 
 The Recipe page also has a **Share on WhatsApp** button at the bottom, below the photos.
@@ -102,8 +102,30 @@ photos (stored as base64) would fill it.
   around 200–400 KB.
 
 **Backup format:** one `.zip` with `recipes.json` plus a `photos/` folder. The same
-file is used for manual export/restore now and uploaded to Google Drive later
-(the app's own Drive folder, via the Drive API with the `drive.file` scope).
+file is used for manual export/restore and for Google Drive backup.
+
+## Google Drive backup
+
+- **Where:** one file, `cookbook-backup.zip`, in a visible **Cookbook backups**
+  folder in the user's Drive. Each backup replaces the file's content; Drive keeps
+  earlier versions for about 30 days (File → Manage versions).
+- **Access:** Google sign-in (Google Identity Services, token model) with the
+  `drive.file` scope – the app only sees files it created. No server: the phone
+  talks to the Drive API directly. The OAuth Client ID is in `js/config.js`.
+- **When:** about 4 seconds after any change (save, delete, reorder, import,
+  restore), and straight away when the app is closed or switched away from, if
+  changes are waiting. Plus a **Back up now** button.
+- **Sign-in:** Google's access lasts about an hour and can't be renewed without a
+  tap. When a change can't be backed up for that reason, a message offers
+  **Back up** (once per app session); one tap re-signs in, usually without
+  questions. Settings always shows the state (backed up / changes waiting /
+  sign in again / error).
+- **Connecting:** if a backup already exists in Drive (a new phone, or after
+  reinstalling), its recipes are merged in first, then everything is backed up –
+  so connecting never wipes the Drive copy with an empty phone.
+- **Restore from Drive:** merges, the same as restoring from a file (newer copy of
+  each recipe wins; nothing on the phone is deleted).
+- **Disconnect:** stops backups from this phone; the file stays in Drive.
 
 ## Install on Android (PWA)
 

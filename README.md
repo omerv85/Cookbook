@@ -6,11 +6,10 @@ Hebrew or English.
 
 - Mobile-first web app, installable on Android (PWA)
 - Recipes and photos stored on the device (IndexedDB), works offline
-- Backup to a file now, Google Drive backup next
-
+- Backup to a file, and automatic backup to Google Drive
 - Share a recipe over WhatsApp as a link (text only, no server)
 
-Status: first version (0.1). Design: [docs/DESIGN.md](docs/DESIGN.md).
+Status: version 0.3. Design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run it locally
 
@@ -30,6 +29,27 @@ The app then lives at `https://<user>.github.io/Cookbook/`.
 When releasing a change, bump `VERSION` in `sw.js`, otherwise installed phones
 keep running the cached old files.
 
+## Google Drive backup setup
+
+Drive backup needs an OAuth Client ID from Google Cloud (free). Until
+`js/config.js` has one, Settings shows Drive backup as not set up.
+
+1. Go to https://console.cloud.google.com, create a project (e.g. "Cookbook").
+2. **APIs & Services → Library**: enable **Google Drive API**.
+3. **APIs & Services → OAuth consent screen** (Google Auth Platform): app name
+   "Cookbook", your email as support and developer contact, audience
+   **External**. Under **Data access**, add the scope
+   `https://www.googleapis.com/auth/drive.file`. Under **Audience → Test users**,
+   add every Google account that will use backup.
+4. **Clients → Create client**: type **Web application**. Authorized JavaScript
+   origins: `https://omerv85.github.io` and `http://localhost:8137`. No redirect
+   URIs are needed.
+5. Copy the Client ID (ends with `.apps.googleusercontent.com`) into
+   `js/config.js`. It's not a secret – it only works from the origins above.
+
+While the consent screen is in "Testing", only the listed test users can sign in,
+and Google shows an "unverified app" warning the first time (Continue).
+
 ## Files
 
 | File | What it does |
@@ -41,6 +61,8 @@ keep running the cached old files.
 | `js/photos.js` | Shrinks photos (1600 px + 360 px thumbnail, WebP) |
 | `js/share.js` | Packs a recipe into a link and back |
 | `js/zip.js` | Minimal .zip writer/reader for backup files |
+| `js/drive.js` | Google sign-in and Drive backup/restore |
+| `js/config.js` | Google OAuth Client ID |
 | `js/ui.js` | Icons and small helpers |
 | `sw.js` | Service worker: offline support and updates |
 | `manifest.webmanifest`, `icons/` | Install-as-app details |
