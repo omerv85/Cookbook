@@ -4,7 +4,7 @@ import { decodeRecipe, whatsappUrl, LIMITS } from './share.js';
 import { makeZip, readZip } from './zip.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.1';
+const APP_VERSION = '0.2';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
@@ -77,6 +77,7 @@ async function route() {
 }
 
 function setView(name, title, html) {
+  if (name !== 'home') arranging = false;
   currentView = name;
   document.title = title ? `${title} · Cookbook` : 'Cookbook';
   $app.innerHTML = html;
@@ -107,16 +108,34 @@ async function promptInstall() {
 }
 
 // ---------- home ----------
+const SORTS = {
+  edited: { label: 'Recently edited', fn: (a, b) => b.updatedAt - a.updatedAt },
+  added: { label: 'Newest first', fn: (a, b) => b.createdAt - a.createdAt },
+  az: { label: 'A–Z', fn: (a, b) => collator.compare(a.title, b.title) },
+  // own order; recipes never arranged (no pos) go on top, newest first
+  mine: { label: 'My order', fn: (a, b) => (a.pos ?? -1) - (b.pos ?? -1) || b.createdAt - a.createdAt }
+};
+const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const SORT_KEY = 'cookbook.sort';
+let sortBy = SORTS[localStorage.getItem(SORT_KEY)] ? localStorage.getItem(SORT_KEY) : 'edited';
+let arranging = false;   // home screen is in drag-to-reorder mode
+
+function setSort(key) {
+  sortBy = key;
+  try { localStorage.setItem(SORT_KEY, key); } catch {}
+}
+
 async function viewHome() {
-  const recipes = (await db.listRecipes()).sort((a, b) => b.updatedAt - a.updatedAt);
-  if (!recipes.length) return viewEmpty();
+  const recipes = (await db.listRecipes()).sort(SORTS[sortBy].fn);
+  if (!recipes.length) { arranging = false; return viewEmpty(); }
 
   const covers = await db.getPhotos(recipes.map((r) => r.photoIds[0]).filter(Boolean));
   const coverUrl = new Map();
   covers.forEach((p) => p && coverUrl.set(p.id, objUrl(p.thumb || p.blob)));
 
+  if (arranging) homeQuery = '';
   setView('home', '', `
-    <div class="screen home">
+    <div class="screen home${arranging ? ' arranging' : ''}">
       <div class="home-top">
         <header class="home-header">
           <div>
@@ -125,42 +144,153 @@ async function viewHome() {
           </div>
           <a class="round-btn" href="#/settings" aria-label="Settings">${icons.gear}</a>
         </header>
-        <div class="search">
+        ${arranging ? '' : `<div class="search">
           ${icons.search}
           <label for="search" class="sr-only">Search recipes</label>
           <input id="search" type="search" dir="auto" placeholder="Search recipes or ingredients" autocomplete="off">
+        </div>`}
+        <div class="list-bar">
+          <span class="section-label" id="list-label"></span>
+          ${arranging
+            ? '<button type="button" class="btn btn-green btn-small" id="arrange-done">Done</button>'
+            : `<button type="button" class="sort-btn" id="sort" aria-haspopup="dialog">${icons.sort}<span>Sort</span></button>`}
         </div>
       </div>
-      <div class="section-label" id="list-label">Recently edited</div>
       <div class="cards" id="list"></div>
-      <a class="fab" href="#/new">${icons.plus}<span>New recipe</span></a>
+      ${arranging ? '' : `<a class="fab" href="#/new">${icons.plus}<span>New recipe</span></a>`}
     </div>`);
 
   const index = recipes.map((r) => ({ r, text: normalize(r.title + '\n' + r.ingredients.join('\n')) }));
   const $list = document.getElementById('list');
   const $label = document.getElementById('list-label');
-  const $search = document.getElementById('search');
 
+  const cardInner = (r) => {
+    const cover = r.photoIds[0] && coverUrl.get(r.photoIds[0]);
+    const photos = r.photoIds.length ? plural(r.photoIds.length, 'photo') : 'no photos yet';
+    return `${cover ? `<img class="thumb" src="${cover}" alt="" loading="lazy">` : `<div class="thumb thumb-empty">${icons.pot}</div>`}
+      <div class="card-body">
+        <span class="card-title" dir="auto">${esc(r.title)}</span>
+        <span class="card-meta">${plural(r.ingredients.length, 'ingredient')} · ${photos}</span>
+        <span class="card-date">Edited ${relativeDate(r.updatedAt)}</span>
+      </div>`;
+  };
+
+  if (arranging) {
+    $label.textContent = 'Drag to reorder';
+    $list.innerHTML = recipes.map((r) => `<div class="card" data-id="${esc(r.id)}">
+        ${cardInner(r)}<span class="grip card-grip" aria-hidden="true">${icons.grip}</span>
+      </div>`).join('');
+    document.getElementById('arrange-done').addEventListener('click', () => { arranging = false; viewHome(); });
+    enableCardDrag($list, async (ids) => {
+      setSort('mine');
+      try { await db.setOrder(ids); } catch (err) { console.error(err); toast('Couldn’t save the new order'); }
+    });
+    return;
+  }
+
+  const $search = document.getElementById('search');
   const render = () => {
     const q = normalize(homeQuery).trim();
     const shown = q ? index.filter((x) => q.split(/\s+/).every((w) => x.text.includes(w))).map((x) => x.r) : recipes;
-    $label.textContent = q ? (shown.length ? `${shown.length} match${shown.length === 1 ? '' : 'es'}` : 'No matches') : 'Recently edited';
-    $list.innerHTML = shown.map((r) => {
-      const cover = r.photoIds[0] && coverUrl.get(r.photoIds[0]);
-      const photos = r.photoIds.length ? plural(r.photoIds.length, 'photo') : 'no photos yet';
-      return `<a class="card" href="#/recipe/${encodeURIComponent(r.id)}">
-        ${cover ? `<img class="thumb" src="${cover}" alt="" loading="lazy">` : `<div class="thumb thumb-empty">${icons.pot}</div>`}
-        <div class="card-body">
-          <span class="card-title" dir="auto">${esc(r.title)}</span>
-          <span class="card-meta">${plural(r.ingredients.length, 'ingredient')} · ${photos}</span>
-          <span class="card-date">Edited ${relativeDate(r.updatedAt)}</span>
-        </div>
-      </a>`;
-    }).join('');
+    $label.textContent = q ? (shown.length ? `${shown.length} match${shown.length === 1 ? '' : 'es'}` : 'No matches') : SORTS[sortBy].label;
+    $list.innerHTML = shown.map((r) => `<a class="card" href="#/recipe/${encodeURIComponent(r.id)}">${cardInner(r)}</a>`).join('');
   };
   $search.value = homeQuery;
   $search.addEventListener('input', () => { homeQuery = $search.value; render(); });
+  document.getElementById('sort').addEventListener('click', () => openSortSheet(recipes));
   render();
+}
+
+function openSortSheet(recipes) {
+  const opts = Object.entries(SORTS).map(([key, s]) => `
+    <button type="button" class="row-btn sort-option" data-sort="${key}" aria-pressed="${key === sortBy}">
+      <span class="grow">${s.label}</span>${key === sortBy ? icons.check : ''}
+    </button>`).join('');
+  $sheet.innerHTML = `
+    <div class="sheet-backdrop" data-close></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-handle"></div>
+      <h2 id="sheet-title" class="h-section">Sort recipes</h2>
+      <div class="panel list-panel">${opts}</div>
+      <button type="button" class="btn btn-dashed" id="arrange">${icons.grip}<span>Arrange my own order</span></button>
+    </section>`;
+  $sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+  $sheet.querySelectorAll('[data-sort]').forEach((b) => b.addEventListener('click', () => {
+    setSort(b.dataset.sort);
+    closeSheet();
+    viewHome();
+  }));
+  document.getElementById('arrange').addEventListener('click', async () => {
+    // start from the order on screen, so switching from A–Z keeps A–Z as the starting point
+    if (sortBy !== 'mine') {
+      try { await db.setOrder(recipes.map((r) => r.id)); } catch (err) { console.error(err); }
+      setSort('mine');
+    }
+    arranging = true;
+    closeSheet();
+    window.scrollTo(0, 0);
+    viewHome();
+  });
+}
+
+/** Drag cards by their grip; scrolls the page when dragging near the top or bottom. */
+function enableCardDrag($list, onDrop) {
+  $list.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('.grip');
+    if (!grip) return;
+    e.preventDefault();
+    const card = grip.closest('.card');
+    const startOrder = [...$list.children].map((c) => c.dataset.id).join();
+    let lastY = e.clientY;
+    let timer = 0;
+    card.classList.add('dragging');
+    // stop the browser's scroll anchoring from fighting the auto-scroll as the card moves
+    document.documentElement.style.overflowAnchor = 'none';
+
+    const place = () => {
+      let before = null;
+      for (const c of $list.children) {
+        if (c === card) continue;
+        const b = c.getBoundingClientRect();
+        if (lastY < b.top + b.height / 2) { before = c; break; }
+      }
+      if (before !== card.nextSibling) $list.insertBefore(card, before);
+    };
+    // speed depends on how deep into the edge zone the finger is, up to ~1.2 screens a second
+    let lastT = performance.now();
+    const autoScroll = () => {
+      const t = performance.now();
+      const ms = Math.min(t - lastT, 100);
+      lastT = t;
+      const top = document.querySelector('.home-top').getBoundingClientRect().bottom;
+      const zone = 70;
+      let depthIn = 0;
+      if (lastY < top + zone) depthIn = -Math.min(1, (top + zone - lastY) / zone);
+      else if (lastY > innerHeight - zone) depthIn = Math.min(1, (lastY - (innerHeight - zone)) / zone);
+      const dy = Math.round(depthIn * ms * 1.0);
+      if (dy) { window.scrollBy(0, dy); place(); }
+    };
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      lastY = ev.clientY;
+      place();
+    };
+    const end = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      clearInterval(timer);
+      document.documentElement.style.overflowAnchor = '';
+      card.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      const ids = [...$list.children].map((c) => c.dataset.id);
+      if (ids.join() !== startOrder) onDrop(ids);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    timer = setInterval(autoScroll, 16);
+  });
 }
 
 function installCard() {
@@ -512,7 +642,8 @@ async function viewEdit(id) {
       instructions: $steps.value.replace(/\s+$/, ''),
       photoIds: st.photos.map((p) => p.id),
       createdAt: existing ? existing.createdAt : now,
-      updatedAt: now
+      updatedAt: now,
+      ...(existing && existing.pos != null ? { pos: existing.pos } : {})
     };
     try {
       await db.saveRecipe(recipe, { addPhotos: st.added, removePhotoIds: st.removed });
@@ -710,7 +841,8 @@ async function restoreBackup(file) {
         instructions: String(raw.instructions || '').slice(0, LIMITS.instructions),
         photoIds: (Array.isArray(raw.photoIds) ? raw.photoIds : []).filter((pid) => validId(pid) && photoFiles.has(pid)),
         createdAt: Number(raw.createdAt) || Date.now(),
-        updatedAt: Number(raw.updatedAt) || Date.now()
+        updatedAt: Number(raw.updatedAt) || Date.now(),
+        ...(Number.isFinite(raw.pos) ? { pos: raw.pos } : {})
       };
       const current = await db.getRecipe(recipe.id);
       if (current && current.updatedAt >= recipe.updatedAt) { skipped++; continue; }

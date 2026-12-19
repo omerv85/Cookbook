@@ -1,5 +1,6 @@
 // On-device storage (IndexedDB).
-//   recipes: { id, title, ingredients[], instructions, photoIds[], createdAt, updatedAt }
+//   recipes: { id, title, ingredients[], instructions, photoIds[], createdAt, updatedAt, pos? }
+//            pos = place in the user's own order (missing for recipes added since the last arrange)
 //   photos:  { id, recipeId, blob, thumb }
 
 const DB_NAME = 'cookbook';
@@ -71,6 +72,18 @@ export function saveRecipe(recipe, { addPhotos = [], removePhotoIds = [] } = {})
     for (const id of removePhotoIds) photos.delete(id);
     tx.objectStore('recipes').put(recipe);
     return recipe;
+  });
+}
+
+/** Saves the user's own order: recipe ids top to bottom. Doesn't change updatedAt. */
+export function setOrder(ids) {
+  return run(['recipes'], 'readwrite', async (tx) => {
+    const store = tx.objectStore('recipes');
+    const all = await wrap(store.getAll());
+    const pos = new Map(ids.map((id, i) => [id, i]));
+    for (const r of all) {
+      if (pos.has(r.id) && r.pos !== pos.get(r.id)) { r.pos = pos.get(r.id); store.put(r); }
+    }
   });
 }
 

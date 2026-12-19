@@ -22,6 +22,8 @@ export const icons = {
   phone: svg('<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M12 7v7M9 11l3 3 3-3"/>', { size: 22, width: 1.8 }),
   download: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', { width: 1.8 }),
   upload: svg('<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>', { width: 1.8 }),
+  sort: svg('<path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5"/>', { size: 18, width: 2 }),
+  check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', { size: 20, width: 2.4 }),
   info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>', { size: 18 })
 };
 

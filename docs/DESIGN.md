@@ -11,7 +11,7 @@ Screen mockups: [design canvas](https://claude.ai/artifact/NFiZxF2LKy6CzZ94rcnGp
 
 | # | Screen | What's on it |
 |---|--------|--------------|
-| 1 | **My Cookbook (home)** | Title + recipe count, search (titles and ingredients), list of recipe cards (thumbnail, title, ingredient/photo count, last edited), floating **New recipe** button, gear → Settings. Sorted by last edited. |
+| 1 | **My Cookbook (home)** | Title + recipe count, search (titles and ingredients), list of recipe cards (thumbnail, title, ingredient/photo count, last edited), floating **New recipe** button, gear → Settings. A **Sort** button opens a sheet: Recently edited (default), Newest first, A–Z, My order, plus **Arrange my own order**, which shows a grip on each card to drag them (the page scrolls when you drag near the edge; each drop is saved). The choice is remembered on the phone. |
 | 2 | **Recipe page** | Swipeable photo header with Back and **Edit**; title and dates; ingredients as a plain read-only list; free-text instructions with line breaks kept; photo grid (tap to view full screen). |
 | 3 | **New / edit recipe** | Cancel / Save bar; title field; ingredient rows (drag to reorder, × to remove, **Add ingredient**, pasting a multi-line list splits into rows); instructions textarea; photos grid with remove and **Add photo** (camera or gallery); **Delete recipe** (with confirm). New recipe uses the same screen, empty. |
 | 4 | **First run** | Empty-state illustration, **Add your first recipe**, "Restore from a backup" link, **Install on your phone** card. |
@@ -81,7 +81,8 @@ Recipe {
   instructions: string,  // free text
   photoIds: string[],    // ordered; first one is the cover
   createdAt: number,
-  updatedAt: number
+  updatedAt: number,
+  pos?: number          // place in "My order"; recipes added later go on top
 }
 Photo { id: string, recipeId: string, blob: Blob /* resized JPEG/WebP */ }
 ```
