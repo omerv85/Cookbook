@@ -6,7 +6,7 @@ import { makeZip, readZip } from './zip.js';
 import * as drive from './drive.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.6.2';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
@@ -1166,6 +1166,12 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
+    });
+    // An installed app often stays open in the background, so look again when it's reopened.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (reg.waiting && hadController) offer(reg.waiting);
+      else reg.update().catch(() => {});
     });
   }).catch((err) => console.warn('Service worker not registered', err));
   let reloading = false;

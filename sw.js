@@ -1,7 +1,7 @@
 // Service worker: keeps the app's own files on the phone so it opens offline,
 // and picks up new versions in the background.
 // Change VERSION on every release, or phones keep running the old cached files.
-const VERSION = 'cookbook-v9';
+const VERSION = 'cookbook-v10';
 const FONT_CACHE = 'cookbook-fonts';
 const SHELL = [
   './',
@@ -23,7 +23,8 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)));
+  // 'reload' skips the browser's own cache, which can still hold the previous release's files.
+  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', (event) => {
