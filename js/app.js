@@ -6,7 +6,7 @@ import { makeZip, readZip } from './zip.js';
 import * as drive from './drive.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.6.3';
+const APP_VERSION = '0.6.4';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
@@ -386,7 +386,7 @@ async function viewRecipe(id) {
           <h2 class="h-section">Photos</h2>
           <div class="photo-grid">${small.map((u, i) => `<button type="button" class="photo-tile" data-view="${i}" aria-label="Open photo ${i + 1}"><img src="${u}" alt=""></button>`).join('')}</div>
         </section>` : ''}
-        <button type="button" class="btn btn-green btn-pill btn-block" id="share">${canSendPicture() ? `${icons.share}<span>Share</span>` : `${icons.chat}<span>Share on WhatsApp</span>`}</button>
+        <button type="button" class="btn btn-green btn-pill btn-block" id="share">${canSendPicture() ? `<span>Share</span>${icons.share}` : `${icons.chat}<span>Share on WhatsApp</span>`}</button>
       </div>
     </article>`);
 
@@ -771,7 +771,7 @@ function openShareSheet(r, photos, picture) {
 
   const show = (state, message = '') => {
     if (!$panel.isConnected) return;
-    let send = picture ? `${icons.share}<span>Send</span>` : `${icons.chat}<span>Send on WhatsApp</span>`;
+    let send = picture ? `<span>Send</span>${icons.share}` : `${icons.chat}<span>Send on WhatsApp</span>`;
     let alt = 'Cancel';
     $send.disabled = false;
     onSend = () => { closeSheet(); sendRecipe(r, shared, picture); };
@@ -780,7 +780,7 @@ function openShareSheet(r, photos, picture) {
       $status.textContent = drive.sharingSetUp()
         ? `To let your friend save the photos too, connect Google Drive in Settings. The ${picture ? 'recipe picture and link are' : 'text is'} sent either way.`
         : `Photo sharing isn’t set up in this app yet, so only the ${picture ? 'recipe picture and link are' : 'text is'} sent.`;
-      send = `${picture ? icons.share : icons.chat}<span>${skip}</span>`;
+      send = picture ? `<span>${skip}</span>${icons.share}` : `${icons.chat}<span>${skip}</span>`;
       onSend = sendText;
     } else if (state === 'uploading') {
       $status.textContent = `Uploading ${n} to your Google Drive…`;
