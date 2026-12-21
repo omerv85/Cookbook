@@ -18,7 +18,8 @@ Screen mockups: [design canvas](https://claude.ai/artifact/NFiZxF2LKy6CzZ94rcnGp
 | 5 | **Settings & backup** | Storage used on this phone, export all recipes (.zip), restore from a file, Google Drive section (connect, backup status, back up now, restore from Drive, disconnect), install app, version. |
 | 6 | **Shared recipe (incoming)** | Opened from a friend's link: bottom sheet over the home screen with the recipe title, ingredient count and first few ingredients, a note that photos aren't included, **Add to my cookbook** / **Not now**. |
 
-The Recipe page also has a **Share on WhatsApp** button at the bottom, below the photos.
+The Recipe page also has a **Share** button at the bottom, below the photos. On computers,
+where it opens WhatsApp directly, it says **Share on WhatsApp**.
 
 Look: warm paper ground `#F6F4EF`, ink `#1C1B19`, tomato accent `#C2410C`
 (primary actions), herb green `#2F6B4F` (secondary actions, checkmarks).
@@ -29,7 +30,7 @@ Headings in Bricolage Grotesque, body in Inter. Touch targets ≥ 44 px.
 
 No server needed – the recipe travels inside the link itself.
 
-1. **Share on WhatsApp** packs the recipe (title, ingredients, instructions) into
+1. **Share** packs the recipe (title, ingredients, instructions) into
    JSON, compresses it (deflate via `CompressionStream`) and base64url-encodes it.
 2. It builds a link into the app: `https://<app>/#r=<data>`. The data sits after
    `#`, which browsers never send to the web server, so the recipe stays private.
@@ -60,7 +61,7 @@ link** as a second message.
 **Photos travel through the sender's Google Drive** – they're far too big for a link.
 
 - If the recipe has photos and the sender's app is connected to Drive, Share opens a
-  sheet: "Uploading 3 photos to your Google Drive…", then **Send on WhatsApp**.
+  sheet: "Uploading 3 photos to your Google Drive…", then **Send**.
   The app zips up to 10 photos into one file in a **Cookbook shared** folder, makes it
   readable by anyone with the link, and adds its file id (`p`) and photo count (`n`)
   to the link's JSON. The link stays short (~170 characters plus the recipe text).
