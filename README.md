@@ -7,9 +7,9 @@ Hebrew or English.
 - Mobile-first web app, installable on Android (PWA)
 - Recipes and photos stored on the device (IndexedDB), works offline
 - Backup to a file, and automatic backup to Google Drive
-- Share a recipe over WhatsApp as a link; photos travel through your Google Drive
+- Share a recipe over WhatsApp as a picture plus a link; photos travel through your Google Drive
 
-Status: version 0.5. Design: [docs/DESIGN.md](docs/DESIGN.md).
+Status: version 0.6. Design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run it locally
 
@@ -72,6 +72,7 @@ and Google shows an "unverified app" warning the first time (Continue).
 | `js/db.js` | IndexedDB storage for recipes and photos |
 | `js/photos.js` | Shrinks photos (1600 px + 360 px thumbnail, WebP) |
 | `js/share.js` | Packs a recipe into a link and back |
+| `js/snapshot.js` | Draws a recipe as a picture for sharing |
 | `js/zip.js` | Minimal .zip writer/reader for backup files |
 | `js/drive.js` | Google sign-in and Drive backup/restore |
 | `js/config.js` | Google OAuth Client ID |

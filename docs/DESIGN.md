@@ -33,9 +33,10 @@ No server needed – the recipe travels inside the link itself.
    JSON, compresses it (deflate via `CompressionStream`) and base64url-encodes it.
 2. It builds a link into the app: `https://<app>/#r=<data>`. The data sits after
    `#`, which browsers never send to the web server, so the recipe stays private.
-3. It opens `https://wa.me/?text=<message>` – WhatsApp opens with the contact
-   picker and a ready message: the recipe title, a line of text, and the link.
-   (On phones that support it, `navigator.share` can offer the full share sheet instead.)
+3. On phones it opens the share menu (`navigator.share`) with a **picture of the recipe**
+   and the message (title, a line of text, the link) as its caption; the user picks
+   WhatsApp. `wa.me` links can't carry a picture. Computers, and browsers that can't share
+   files, open `https://wa.me/?text=<message>` with the text only.
 4. The friend taps the link:
    - **App installed** – Android opens the installed Cookbook app directly, since the
      link is inside the app's address range.
@@ -47,6 +48,14 @@ No server needed – the recipe travels inside the link itself.
 
 Size: a typical recipe compresses to about 1–3 KB of link, which WhatsApp handles
 fine; the link just looks long in the chat.
+
+**The picture** (`js/snapshot.js`) is drawn on a canvas when the recipe page opens, in the
+page's look: first photo, title, ingredients, instructions. Drawing it early matters because
+browsers only open the share menu right after a tap. Chats shrink tall pictures, so its
+height is at most twice its width: longer recipes get a wider picture, and very long ones end
+with "open the link for the full recipe". WhatsApp cuts captions at 1,024 characters, which
+would break a long link, so in that case the picture goes first and a sheet offers **Send the
+link** as a second message.
 
 **Photos travel through the sender's Google Drive** – they're far too big for a link.
 
@@ -65,7 +74,7 @@ fine; the link just looks long in the chat.
   recipe with them. If the download fails, the recipe is saved without photos and a
   message says why.
 - Not connected to Drive, or no API key in `js/config.js`: the sheet explains and
-  offers **Send without photos**. Recipes without photos skip the sheet.
+  offers **Send picture and link only** (on computers: **Send without photos**). Recipes without photos skip the sheet.
 
 ## Hebrew (right-to-left) recipes
 

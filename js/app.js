@@ -1,11 +1,12 @@
 import * as db from './db.js';
 import { preparePhoto } from './photos.js';
-import { decodeRecipe, whatsappUrl, LIMITS, MAX_SHARED_PHOTOS } from './share.js';
+import { decodeRecipe, shareText, whatsappUrl, LIMITS, MAX_CAPTION, MAX_SHARED_PHOTOS } from './share.js';
+import { recipePicture, canSendPicture } from './snapshot.js';
 import { makeZip, readZip } from './zip.js';
 import * as drive from './drive.js';
 import { esc, icons, toast, relativeDate, fullDate, normalize, plural, formatBytes } from './ui.js';
 
-const APP_VERSION = '0.5.1';
+const APP_VERSION = '0.6.0';
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet-root');
 
@@ -402,7 +403,11 @@ async function viewRecipe(id) {
   track?.addEventListener('click', (e) => { const img = e.target.closest('img'); if (img) openViewer(big, +img.dataset.i); });
   $app.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => openViewer(big, +b.dataset.view)));
 
-  document.getElementById('share').addEventListener('click', () => shareRecipe(r, photos));
+  // Drawn ahead of time: the phone only opens its share menu right after a tap.
+  const picture = canSendPicture()
+    ? recipePicture(r, photos[0]?.blob).catch((err) => { console.error(err); return null; })
+    : null;
+  document.getElementById('share').addEventListener('click', () => shareRecipe(r, photos, picture));
 }
 
 function openViewer(list, start) {
@@ -679,24 +684,63 @@ function cachedSharedPhotos(r) {
   return null;
 }
 
-async function openWhatsApp(r, sharedPhotos) {
+const openChat = (text) => window.open(whatsappUrl(text), '_blank', 'noopener');
+
+/** picture: promise of the recipe's image file, or null when this device can't send one. */
+async function sendRecipe(r, sharedPhotos, picture) {
+  let text;
   try {
-    window.open(await whatsappUrl(r, sharedPhotos), '_blank', 'noopener');
+    text = await shareText(r, sharedPhotos);
   } catch (err) {
     console.error(err);
     toast('Couldn’t create the share link');
+    return;
   }
+  const file = await picture;
+  if (!file) return openChat(text);
+  // A link that doesn't fit under the picture would arrive broken, so it goes separately.
+  const fits = text.length <= MAX_CAPTION;
+  try {
+    await navigator.share({ files: [file], text: fits ? text : r.title });
+  } catch (err) {
+    if (err.name === 'AbortError' || err.name === 'InvalidStateError') return; // closed, or already open
+    console.error(err);
+    if (err.name === 'NotAllowedError') toast('The picture is ready', { label: 'Send', run: () => sendRecipe(r, sharedPhotos, picture) });
+    else toast('Couldn’t send the picture', { label: 'Send the link', run: () => openChat(text) });
+    return;
+  }
+  if (!fits) openLinkSheet(r, text);
 }
 
-function shareRecipe(r, photos) {
-  if (!photos.length) return openWhatsApp(r, null);
+function openLinkSheet(r, text) {
+  $sheet.innerHTML = `
+    <div class="sheet-backdrop" data-close></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-handle"></div>
+      <div class="stack-sm">
+        <span class="eyebrow">One more step</span>
+        <h2 id="sheet-title" class="h-display h-md">Send the link too</h2>
+      </div>
+      <p class="note">${icons.info}<span>This recipe’s link is too long to go under the picture. Send it as its own message so your friend can add the recipe to their cookbook.</span></p>
+      <div class="stack-sm">
+        <button type="button" class="btn btn-green btn-pill btn-block" id="link-send">${icons.chat}<span>Send the link</span></button>
+        <button type="button" class="btn btn-ghost btn-block" data-close>Picture only</button>
+      </div>
+    </section>`;
+  $sheet.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  document.getElementById('link-send').addEventListener('click', () => { closeSheet(); openChat(text); });
+}
+
+function shareRecipe(r, photos, picture) {
+  if (!photos.length) return sendRecipe(r, null, picture);
   const cached = drive.canSharePhotos() && cachedSharedPhotos(r);
-  if (cached) return openWhatsApp(r, cached);
+  if (cached) return sendRecipe(r, cached, picture);
   if (drive.canSharePhotos()) drive.renewOnTap();
-  openShareSheet(r, photos);
+  openShareSheet(r, photos, picture);
 }
 
-function openShareSheet(r, photos) {
+function openShareSheet(r, photos, picture) {
+  const skip = picture ? 'Send picture and link only' : 'Send without photos';
   const sending = photos.slice(0, MAX_SHARED_PHOTOS);
   const n = plural(sending.length, 'photo');
   $sheet.innerHTML = `
@@ -723,25 +767,25 @@ function openShareSheet(r, photos) {
   $sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
   $send.addEventListener('click', () => onSend());
   $alt.addEventListener('click', () => onAlt());
-  const sendText = () => { closeSheet(); openWhatsApp(r, null); };
+  const sendText = () => { closeSheet(); sendRecipe(r, null, picture); };
 
   const show = (state, message = '') => {
     if (!$panel.isConnected) return;
     let send = `${icons.chat}<span>Send on WhatsApp</span>`;
     let alt = 'Cancel';
     $send.disabled = false;
-    onSend = () => { closeSheet(); openWhatsApp(r, shared); };
+    onSend = () => { closeSheet(); sendRecipe(r, shared, picture); };
     onAlt = closeSheet;
     if (state === 'off') {
       $status.textContent = drive.sharingSetUp()
-        ? 'To send the photos too, connect Google Drive in Settings. The text is sent either way.'
-        : 'Photo sharing isn’t set up in this app yet, so only the text is sent.';
-      send = `${icons.chat}<span>Send without photos</span>`;
+        ? `To let your friend save the photos too, connect Google Drive in Settings. The ${picture ? 'recipe picture and link are' : 'text is'} sent either way.`
+        : `Photo sharing isn’t set up in this app yet, so only the ${picture ? 'recipe picture and link are' : 'text is'} sent.`;
+      send = `${icons.chat}<span>${skip}</span>`;
       onSend = sendText;
     } else if (state === 'uploading') {
       $status.textContent = `Uploading ${n} to your Google Drive…`;
       $send.disabled = true;
-      alt = 'Send without photos';
+      alt = skip;
       onAlt = sendText;
     } else if (state === 'ready') {
       $status.textContent = `${n} ready. Anyone with the link can see them for ${drive.sharedPhotoDays} days.`;
@@ -751,13 +795,13 @@ function openShareSheet(r, photos) {
       onSend = async () => {
         try { await drive.signInFromTap(); upload(); } catch (err) { console.error(err); show('error', err.message); }
       };
-      alt = 'Send without photos';
+      alt = skip;
       onAlt = sendText;
     } else {
       $status.textContent = `The photos couldn’t be uploaded: ${message}`;
       send = '<span>Try again</span>';
       onSend = upload;
-      alt = 'Send without photos';
+      alt = skip;
       onAlt = sendText;
     }
     $send.innerHTML = send;

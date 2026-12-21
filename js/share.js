@@ -92,8 +92,12 @@ export async function shareLink(recipe, photos) {
   return base + '#r=' + (await encodeRecipe(recipe, photos));
 }
 
-export async function whatsappUrl(recipe, photos) {
+/** WhatsApp cuts off text under a picture after this many characters. */
+export const MAX_CAPTION = 1024;
+
+export async function shareText(recipe, photos) {
   const link = await shareLink(recipe, photos);
-  const text = `${recipe.title}\n\nA recipe from my Cookbook – tap the link to add it to yours:\n${link}`;
-  return 'https://wa.me/?text=' + encodeURIComponent(text);
+  return `${recipe.title}\n\nA recipe from my Cookbook – tap the link to add it to yours:\n${link}`;
 }
+
+export const whatsappUrl = (text) => 'https://wa.me/?text=' + encodeURIComponent(text);
