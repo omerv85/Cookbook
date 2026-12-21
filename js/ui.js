@@ -19,6 +19,7 @@ export const icons = {
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', { size: 26, width: 1.8 }),
   grip: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>',
   chat: svg('<path d="M20 11.5a8 8 0 0 1-11.8 7L4 20l1.5-4.1A8 8 0 1 1 20 11.5z"/><path d="M9 10.5h6M9 13.5h4"/>', { size: 20 }),
+  share: svg('<circle cx="5.5" cy="12" r="3.3"/><circle cx="18.5" cy="4.8" r="3.3"/><circle cx="18.5" cy="19.2" r="3.3"/><path d="M8.4 10.4l7.2-4M8.4 13.6l7.2 4"/>', { size: 20 }),
   phone: svg('<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M12 7v7M9 11l3 3 3-3"/>', { size: 22, width: 1.8 }),
   download: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', { width: 1.8 }),
   upload: svg('<path d="M12 15V4M7 9l5-5 5 5M5 20h14"/>', { width: 1.8 }),
